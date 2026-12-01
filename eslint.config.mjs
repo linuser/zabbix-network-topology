@@ -23,7 +23,7 @@ export default [
         // Auch die drei Widget-Module: sie bauen HTML per String-Konkatenation
         // und liefen bis v4.38.2 durch kein Gate — genau dort ist deshalb ein
         // unescapter innerHTML-Sink entstanden (widget/…/widget.class.js).
-        files: ['assets/js/**/*.js', 'widget*/assets/js/**/*.js'],
+        files: ['assets/js/**/*.js', 'widgets/*/assets/js/**/*.js'],
 
         // Nicht pruefen: das gebaute Bundle und die eingebundenen Fremd-Libs.
         ignores: [

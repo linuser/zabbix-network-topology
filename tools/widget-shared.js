@@ -142,9 +142,19 @@ if (!window.NtWidgetData) {
         var cache = {};
         var TTL   = 15000;
 
-        return function (groupids) {
+        return function (groupids, opts) {
+            // opts.hostid + opts.hops: Host-Modus (ein Host und seine N-Hop-
+            // Nachbarschaft) statt Hostgruppen — die Data-Action kann das schon
+            // (hostid schlaegt groupids), nur NtWidgetData brauchte den Weg.
+            // Das NT-Neighbours-Widget nutzt ihn, die uebrigen rufen weiter
+            // NtWidgetData(groupids) ohne opts.
+            opts = opts || {};
+            var hostid = opts.hostid ? String(opts.hostid) : '';
+            var hops = opts.hops ? parseInt(opts.hops, 10) : 0;
+            if (!(hops > 0)) hops = 1;
+
             var ids = (groupids || []).map(String).sort();
-            var key = ids.join(',');
+            var key = hostid ? ('h:' + hostid + ':' + hops) : ids.join(',');
             var now = new Date().getTime();
             var hit = cache[key];
 
@@ -154,8 +164,13 @@ if (!window.NtWidgetData) {
 
             var params = new URLSearchParams();
             params.append('action', 'network.topology.data');
-            for (var i = 0; i < ids.length; i++) {
-                params.append('groupids[]', ids[i]);
+            if (hostid) {
+                params.append('hostid', hostid);
+                params.append('hops', String(hops));
+            } else {
+                for (var i = 0; i < ids.length; i++) {
+                    params.append('groupids[]', ids[i]);
+                }
             }
             // Widgets haben keinen View-Controller und bekommen manuelle
             // Verbindungen sonst nie zu sehen — das Hauptmodul zaehlte sie mit,

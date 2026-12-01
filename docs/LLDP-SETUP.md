@@ -490,8 +490,11 @@ Open the **LLDP-Q tab** in the module — it reports per host:
 
 - **matched** — neighbour cleanly resolved to a host ✓
 - **unmatched** — the neighbour name resolves to **no** host
-- **ambiguous** — the short name fits **several** hosts → no edge (guessing would be
-  worse)
+- **ambiguous** — the short name (or a shared private IP) fits **several** hosts → no edge
+  (guessing would be worse). One exception: if exactly **one** of those candidates sits
+  behind the **same proxy** as the reporting device, that one is taken — an LLDP neighbour
+  is physically next to the reporter, so almost certainly at the same site. Several on the
+  same proxy, or a server-monitored reporter, stay ambiguous.
 
 Most common causes:
 

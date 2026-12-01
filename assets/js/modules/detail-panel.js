@@ -249,6 +249,20 @@ export function showDetail(panel, d, cy) {
         badges.push(chip('background:rgba(8,145,178,0.15);color:var(--nt-text-2,#0e7490);',
             '⊘ ' + t('detail.badge.stpblock')));
     }
+    // Root-Bridge (STP, CIST/VLAN 1): dieser Switch IST die Wurzel -> Krone.
+    // Lila wie der Karten-Marker. Sonst, wenn die Wurzel bekannt ist, ein
+    // dezenter Hinweis, WO sie liegt (MAC + Pfadkosten im Tooltip).
+    if (d._stpRoot) {
+        const rtip = (d._stpRootPrio != null)
+            ? t('detail.stproot.tip_prio', { prio: d._stpRootPrio })
+            : t('detail.stproot.tip');
+        badges.push(chip('background:rgba(168,85,247,0.14);color:' + (isDark() ? '#c084fc' : '#7e22ce') + ';',
+            '\u{1F451} ' + t('detail.badge.stproot'), rtip));
+    } else if (d._stpRootMac) {
+        badges.push(chip('background:rgba(168,85,247,0.10);color:' + (isDark() ? '#c084fc' : '#7e22ce') + ';',
+            '⇡ ' + t('detail.badge.stprootat'),
+            t('detail.stprootat.tip', { mac: d._stpRootMac, cost: (d._stpRootCost != null ? d._stpRootCost : '—') })));
+    }
     // SLA-relevant: ein aktives Problem dieses Hosts haengt an einem
     // Zabbix-Service (zahlt auf eine SLA-Zusage ein). Eigene Farbe (Magenta) und
     // der businessplan-Glyph — dieselbe Aussage wie die KPI-Pille, hier mit dem

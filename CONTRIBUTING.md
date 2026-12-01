@@ -97,17 +97,17 @@ without it being clear why:
    modules. So the same thing exists twice, and `npm run ci:parity` guards both:
 
    - The **health-score formula** in `assets/js/modules/render-health.js` and
-     `widget_health/`. Weights and thresholds are compared. If they drift, the
+     `widgets/widget_health/`. Weights and thresholds are compared. If they drift, the
      same host group shows different scores on the map and on the dashboard —
      and nobody can tell which one is right.
-   - The **shared data access** (`window.NtWidgetData`) across four widget files.
+   - The **shared data access** (`window.NtWidgetData`) across eight widget files.
      Compared byte for byte: if one copy ran with a different TTL or cache key,
      the dashboard's behaviour would depend on load order — a bug you cannot
-     reproduce. Since 5.4.0 those four copies are **generated** from
+     reproduce. Since 5.4.0 those eight copies are **generated** from
      `tools/widget-shared.js` by `npm run build`, and the gate compares them
-     against that source as well — four identically wrong copies used to pass.
+     against that source as well — eight identically wrong copies used to pass.
    - The **JSON fetch helper** (`window.NtFetchJson`), the ES5 counterpart of
-     `assets/js/modules/http.js`, in all **five** widget files including
+     `assets/js/modules/http.js`, in all **ten** widget files including
      `widget_items`. Same source file, same generation, same comparison.
      Edit the source, not the copies; each block carries a marker saying so.
 
@@ -298,7 +298,7 @@ names or addresses.
 - **JS (main module):** ES modules, ES2019 target. New strings go through `t()`,
   with the keys added to `assets/js/modules/i18n/de.js` **and** `en.js` — both
   files must carry the same keys.
-- **JS (widgets, `widget*/`):** this is Zabbix' jsLoader, so **ES5 style** — no
+- **JS (widgets, `widgets/widget*/`):** this is Zabbix' jsLoader, so **ES5 style** — no
   template literals, no spread, no arrow functions, `var` instead of
   `const`/`let`.
 - Comments explain **why**, not what. **The existing ones are in German** — that
@@ -418,19 +418,19 @@ ohne dass klar ist warum:
    `npm run ci:parity` bewacht beide Stellen:
 
    - Die **Health-Score-Formel** in `assets/js/modules/render-health.js` und
-     `widget_health/`. Gewichte und Schwellen werden verglichen. Läuft das
+     `widgets/widget_health/`. Gewichte und Schwellen werden verglichen. Läuft das
      auseinander, zeigt dieselbe Hostgroup auf der Karte und im Dashboard
      verschiedene Scores — und niemand sieht, welcher stimmt.
-   - Der **geteilte Datenzugriff** (`window.NtWidgetData`) in vier
+   - Der **geteilte Datenzugriff** (`window.NtWidgetData`) in acht
      Widget-Dateien. Byte-Vergleich: liefe eine Kopie mit anderem TTL oder
      Cache-Schlüssel, hinge das Verhalten des Dashboards an der
      Ladereihenfolge — ein Fehler, der sich nicht reproduzieren lässt. Seit
-     5.4.0 werden diese vier Kopien aus `tools/widget-shared.js` **erzeugt**
+     5.4.0 werden diese acht Kopien aus `tools/widget-shared.js` **erzeugt**
      (`npm run build`), und der Gate vergleicht sie zusätzlich gegen die
-     Quelle — vier gleich falsche Kopien gingen vorher durch. Bearbeitet wird
+     Quelle — acht gleich falsche Kopien gingen vorher durch. Bearbeitet wird
      die Quelle; über jedem Block steht eine Marke, die das sagt.
    - Der **JSON-Abruf** (`window.NtFetchJson`), das ES5-Gegenstück zu
-     `assets/js/modules/http.js`, in allen **fünf** Widget-Dateien, auch
+     `assets/js/modules/http.js`, in allen **zehn** Widget-Dateien, auch
      `widget_items`. Dieselbe Quelle, dieselbe Erzeugung, derselbe Vergleich.
 
    Wer eine der Stellen ändert, ändert die andere mit. Das Gate sagt genau,
@@ -618,7 +618,7 @@ RFC 5737) — keine echten Hostnamen oder Adressen.
 - **JS (Hauptmodul):** ES-Module, ES2019-Ziel. Neue Strings über `t()` und die
   Keys in `assets/js/modules/i18n/de.js` **und** `en.js` eintragen — beide
   Dateien müssen dieselben Keys haben.
-- **JS (Widgets, `widget*/`):** hier läuft der Zabbix-jsLoader, deshalb
+- **JS (Widgets, `widgets/widget*/`):** hier läuft der Zabbix-jsLoader, deshalb
   **ES5-Stil** — keine Template-Literals, kein Spread, keine Arrow-Functions,
   `var` statt `const`/`let`.
 - Kommentare erklären **warum**, nicht was. Der Bestand ist auf Deutsch.

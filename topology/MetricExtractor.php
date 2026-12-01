@@ -79,6 +79,9 @@ final class MetricExtractor {
         $port_discards  = [];   // hid => [ifIndex => discards/s]
         $port_stp       = [];   // hid => [ifIndex => dot1dStpPortState (2=blocking,5=forwarding)]
         $host_stp_churn = [];   // hid => dot1dStpTopChanges-Rate (changes/s) — Loop-Fruehwarnung
+        $host_stp_root  = [];   // hid => dot1dStpDesignatedRoot (Hex der Wurzel-Bridge-ID)
+        $host_stp_self  = [];   // hid => dot1dBaseBridgeAddress (Hex der eigenen Bridge-MAC)
+        $host_stp_rootcost = []; // hid => dot1dStpRootCost (Pfadkosten zur Wurzel, 0 = ist Wurzel)
         $host_bcast_max = [];   // hid => max Broadcast-Paketrate ueber alle Ports (pkts/s) — Storm
         $host_mac_flap  = [];   // hid => Anzahl MACs mit Portwechsel (Trapper nt.mac.flap) — Flap
         // EIGEN-Identitaet: die MAC(s), die ein Host als seine eigene meldet
@@ -358,6 +361,27 @@ final class MetricExtractor {
                 // neu = Loop-Fruehwarnung (Stufe 3a). Leerer lastvalue -> nicht merken.
                 if ((string) $val !== '') {
                     $host_stp_churn[$hid] = (float) $val;
+                }
+            } elseif ($key === 'nt.stp.root') {
+                // Root-Bridge: dot1dStpDesignatedRoot (8-Byte-Bridge-ID der Wurzel),
+                // roh als Hex. Der Vergleich mit der eigenen MAC (nt.stp.self) passiert
+                // spaeter im NodeBuilder ueber StpRootResolver -- hier nur einsammeln.
+                if ((string) $val !== '') {
+                    $host_stp_root[$hid] = (string) $val;
+                }
+            } elseif ($key === 'nt.stp.self') {
+                // Eigene Bridge-MAC (dot1dBaseBridgeAddress), roh als Hex. Selbst-
+                // enthalten im STP-Template, damit die Root-Erkennung nicht am
+                // LLDP-Template haengt.
+                if ((string) $val !== '') {
+                    $host_stp_self[$hid] = (string) $val;
+                }
+            } elseif ($key === 'nt.stp.rootcost') {
+                // Pfadkosten zur Wurzel (dot1dStpRootCost). 0 auf der Wurzel -- das
+                // ist eine Aussage, kein fehlender Wert, darum NICHT auf leer pruefen
+                // und verwerfen wie oben, sondern nur den wirklich leeren lastvalue.
+                if ((string) $val !== '') {
+                    $host_stp_rootcost[$hid] = (int) $val;
                 }
             } elseif (strpos($key, 'nt.if.bcast') === 0
                     && preg_match('/^nt\.if\.bcast\[\d+\]$/', $key)) {
@@ -1013,6 +1037,9 @@ final class MetricExtractor {
             'port_uptime'   => $port_uptime,
             'port_stp'      => $port_stp,
             'stp_churn'     => $host_stp_churn,
+            'stp_root'      => $host_stp_root,
+            'stp_self'      => $host_stp_self,
+            'stp_rootcost'  => $host_stp_rootcost,
             'bcast_max'     => $host_bcast_max,
             'mac_flap'      => $host_mac_flap,
             'lldp_ports'   => $lldp_ports,

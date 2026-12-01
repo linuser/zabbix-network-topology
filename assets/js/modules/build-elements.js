@@ -235,6 +235,12 @@ export function buildNodeElements(nodes, perfMode) {
             // MAC-Flapping (MACs wechseln den Port, vom Sender gepusht) -> Loop.
             _macFlap: n.mac_flap === true,
             _macFlapN: (typeof n.mac_flap_n === 'number') ? n.mac_flap_n : null,
+            // Root-Bridge (CIST/VLAN 1): ist dieser Switch die Wurzel, und wo
+            // liegt sie sonst (MAC/Prioritaet/Pfadkosten). Marker + Detail-Panel.
+            _stpRoot: n.stp_is_root === true,
+            _stpRootMac: (typeof n.stp_root_mac === 'string') ? n.stp_root_mac : null,
+            _stpRootPrio: (typeof n.stp_root_prio === 'number') ? n.stp_root_prio : null,
+            _stpRootCost: (typeof n.stp_root_cost === 'number') ? n.stp_root_cost : null,
             type: n.type, host: n.host, ip: n.ip, iftype: n.iftype,
             groups: n.groups, _primaryGroup: n._primaryGroup,
             // Proxy-Felder durchreichen. Sie fehlten hier, und das schlug an

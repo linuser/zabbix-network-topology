@@ -464,6 +464,29 @@ final class LldpEdgeBuilder {
                     $ambiguous_candidates = $alias_mehrdeutig ?? $ip_mehrdeutig;
                 }
 
+                // #14 Punkt 4: Proxy-Tie-Breaker. Mehrere Kandidaten heissen
+                // sonst "keine Kante" — dieselbe private Adresse und derselbe
+                // Kurzname kommen bei mehreren Mandanten auf EINER Karte vor
+                // (192.168.1.1 steht in jedem zweiten Netz). Ein LLDP-Nachbar
+                // ist aber physisch benachbart und damit fast immer am SELBEN
+                // Standort = hinter demselben Proxy wie der Melder. Teilt GENAU
+                // EIN Kandidat den Proxy des Melders, ist er gemeint; sonst
+                // bleibt es mehrdeutig. Laeuft NUR hier, im Mehrdeutigkeitsfall:
+                // ein eindeutiger Treffer (auch ueber Proxy-Grenzen, etwa Core
+                // am Server zu Edge hinter Proxy) ist oben laengst als $rhid
+                // gesetzt und kommt nie an. Nur EINGRENZEN, nie erfinden — das
+                // Ergebnis ist immer einer der uebergebenen Kandidaten. Gemeldet
+                // von einem Dienstleister mit mehreren Kunden auf einer Karte.
+                if (!$rhid && $ambiguous_candidates !== null) {
+                    $proxy_hid = self::proxyTieBreak(
+                        $ambiguous_candidates, (string) $item['hostid'], $hosts);
+                    if ($proxy_hid !== null) {
+                        $rhid = $proxy_hid;
+                        $match_kind = 'proxy';
+                        $ambiguous_candidates = null;
+                    }
+                }
+
                 $rid = $item['hostid'];
                 $rows[] = [
                     'item'      => $item,
@@ -1538,9 +1561,65 @@ final class LldpEdgeBuilder {
             case 'tag':         return 4;
             case 'port':        return 3;
             case 'ip_derived':  return 2;
+            // Aus einer mehrdeutigen Namens-/IP-Lage per Proxy-Naehe aufgeloest
+            // (#14 Punkt 4): ein schwacher Beleg fuer das Merge-Rennen — ein
+            // sauberer Treffer derselben Kante soll die Art stellen, nicht der
+            // tie-gebrochene. Darum niedrig, neben dem abgeleiteten.
+            case 'proxy':       return 2;
             case 'short':       return 1;
             default:            return 0;
         }
+    }
+
+    /**
+     * Proxy-Tie-Breaker fuer mehrdeutige Namens-/IP-Treffer (#14 Punkt 4).
+     *
+     * Gibt GENAU DANN einen Kandidaten zurueck, wenn er als einziger den
+     * Proxy des Melders teilt — sonst null (bleibt mehrdeutig, keine Kante).
+     * Rueckgabe ist immer einer der uebergebenen Kandidaten; die Funktion
+     * erfindet nichts und wird nur bei >1 Kandidat aufgerufen, ein eindeutiger
+     * Cross-Proxy-Treffer bleibt also unberuehrt.
+     *
+     * Melder am Server (kein Proxy, keine Gruppe) hat KEINE Mandantengrenze:
+     * "derselbe Messpunkt" waere dort die server-seitige Menge quer ueber alle
+     * Kunden, kein Standort. Dann kein Tie-Break.
+     */
+    private static function proxyTieBreak(array $candidates, string $reporter, array $hosts): ?string {
+        $rk = self::proxySchluessel($hosts[$reporter] ?? []);
+        if ($rk === '') {
+            return null;
+        }
+        $treffer = [];
+        foreach ($candidates as $hid) {
+            if (self::proxySchluessel($hosts[(string) $hid] ?? []) === $rk) {
+                $treffer[] = (string) $hid;
+            }
+        }
+        return count($treffer) === 1 ? $treffer[0] : null;
+    }
+
+    /**
+     * Kanonischer Proxy-/Mandanten-Schluessel eines Hosts.
+     *
+     * Proxy-GRUPPE schlaegt proxyid: ein Host ueber eine Gruppe traegt proxyid 0
+     * wie ein Server-Host (Zabbix 7.0+), gehoert aber klar zu einem Mandanten;
+     * zwei Hosts derselben Gruppe sind dieselbe Grenze. Ein Host direkt am
+     * Server, ohne Proxy und ohne Gruppe, hat keine Grenze → leerer Schluessel.
+     *
+     * Bewusst NICHT mit rttAbschlag() geteilt: dort bedeutet eine Proxy-Gruppe
+     * "Werte nicht vergleichbar" (welcher Proxy der Gruppe pingt, wechselt),
+     * hier dagegen "stabile Mandantengrenze". Andere Frage, andere Regel.
+     */
+    private static function proxySchluessel(array $host): string {
+        $pg = (string) ($host['proxy_groupid'] ?? '0');
+        if ($pg !== '0' && $pg !== '') {
+            return 'g:' . $pg;
+        }
+        $p = (string) ($host['proxyid'] ?? '0');
+        if ($p !== '0' && $p !== '') {
+            return 'p:' . $p;
+        }
+        return '';
     }
 
     /**
@@ -1605,6 +1684,12 @@ final class LldpEdgeBuilder {
             // steckt. Zwischen "IP getroffen" und "nur der Kurzname".
             'tag'         => 45,
             'port'        => 40,
+            // Aus einer mehrdeutigen Lage per Proxy-Naehe aufgeloest (#14 P4).
+            // Mehr als ein geratenes Muster (die Naehe ist physisch: ein
+            // LLDP-Nachbar steht am selben Standort), aber weniger als ein
+            // sauberer Treffer — der Name/die IP selbst war mehrdeutig. Der
+            // Tooltip nennt die Art offen, damit die Herkunft sichtbar bleibt.
+            'proxy'       => 40,
             'ip_derived'  => 35,
             'short'       => 30,
         ];

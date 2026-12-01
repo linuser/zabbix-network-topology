@@ -2,6 +2,140 @@
 
 Changes since the first public release. Versioning: MAJOR.MINOR.PATCH.
 
+## v5.6.20 — 2026-11-25
+
+### Changed
+
+- **Source tree: the ten `widget*/` directories now live under `widgets/`.**
+  Purely organisational — the repo root no longer shows ten equal-rank widget
+  folders next to `actions/`, `topology/`, `tools/` and the rest. Each widget’s
+  leaf name is unchanged (`widgets/widget_health/`, …), and the directory each
+  one is **deployed** as on the Zabbix server (`network_topology_*_widget/`) does
+  not change at all: this is a repo-tree move, not a rename of any module. Deploy,
+  install and uninstall produce exactly the same packages as before.
+
+  Every hard-wired source path moved with it: `deploy.sh` (the ten widget
+  excludes collapsed to one `widgets` exclude, plus the per-widget zip steps),
+  the widget-shared generator and parity check, the `php-use` scanner (which read
+  the repo root and would otherwise have silently checked nothing), the eslint
+  path list, flat-config glob and bulk-suppression keys, and the path references
+  in the docs. No behaviour change.
+
+## v5.6.19 — 2026-11-25
+
+### Fixed
+
+- **Fullscreen: the “Chrome refuses and it’s unclear why” case is now named.**
+  The toolbar’s fullscreen button checks `document.fullscreenEnabled` before
+  requesting. That flag is `false` when a Permissions-Policy blocks fullscreen —
+  typically a `Permissions-Policy`/`Feature-Policy` response header
+  (`fullscreen=()`) from the web server in front of Zabbix, less often the page
+  being embedded in an `<iframe>` without `allow="fullscreen"`. In that state
+  `requestFullscreen()` exists but rejects with an empty message, so it looked
+  broken for no reason. The button now shows a distinct message pointing at the
+  server header instead; the generic refusal also carries the error name rather
+  than “?”. The block itself lives in the web-server configuration, not in the
+  module.
+
+## v5.6.18 — 2026-11-24
+
+### New
+
+- **NT Insights — a new dashboard widget.** A tile that reports on the topology
+  instead of drawing it: headline counts for the selected host groups (hosts,
+  offline, problems, stale, ghosts), the anomalies worth knowing (STP unstable,
+  broadcast storm, MAC flapping, LLDP gaps, self-loops — only the ones actually
+  present, or a plain “nothing unusual”), and the busiest links by utilisation.
+  It reads the same data as the map (`network.topology.data`: nodes, edges,
+  LLDP quality) and computes everything in the browser — no new data source.
+
+  Current state only, by design: the “what changed since yesterday” diff is
+  volatile today (in-memory, gone on a php-fpm restart), and a tile should not
+  claim what it cannot know. Like all the widgets it needs the main module and a
+  browser on Zabbix 7.0/7.4/8.0.
+
+## v5.6.17 — 2026-11-24
+
+### New
+
+- **NT Neighbours — a new dashboard widget.** Put it on a host dashboard, point
+  it at one device, and it lists the devices directly wired to it: one row per
+  cable with the neighbour, the local port, link speed and utilisation, traffic
+  in/out, and the neighbour's status. It answers “show me this switch and what
+  hangs off it” right where you are already looking at the host, without opening
+  the map. Parallel links (a LAG) show as one row per cable, each with its own
+  port. It reads the same data as the map (`network.topology.data` scoped to one
+  host and its direct neighbours) — no new data source — and like all the
+  widgets it needs the main module and a browser on Zabbix 7.0/7.4/8.0. A list,
+  not a graph: for the graph there is the map.
+
+  The shared widget data accessor (`window.NtWidgetData`) gained an optional
+  host mode (`{hostid, hops}`) for this; the other widgets are unchanged.
+
+## v5.6.16 — 2026-11-24
+
+### New
+
+- **Capacity forecast: 1-year outlook and fit confidence.** The link capacity
+  forecast now shows a **→ 1 yr** column — the projected utilization twelve
+  months out — alongside the current utilization, the same horizon the resource
+  (CPU/memory) forecast already had. The projection is coloured by the trend's
+  goodness of fit (R²): a clean trend is shown in full colour, a noisy one is
+  dimmed and marked `~`, and `+` means the link saturates within the year. A
+  projection is only ever as sure as its noisiest end, so a two-ended link takes
+  the lower R² of the two.
+
+### Changed
+
+- **The forecast least-squares math now lives in one tested place.** Both
+  forecast controllers carried their own copy of the regression — one with R²,
+  one without, neither reachable by the test harness because it sat in an HTTP
+  controller. The fit (slope, intercept, R²) is now a pure `TrendRegression`
+  class with unit tests pinning hand-computed values; both controllers call it,
+  and the capacity forecast gained R² in the process. No change to the numbers
+  the resource forecast already produced.
+
+## v5.6.15 — 2026-11-24
+
+### New
+
+- **Spanning-tree root bridge on the map.** The switch that is the STP root
+  bridge now wears a purple crown on its node, with a *STP root* chip (and the
+  bridge priority) in its detail panel; every other switch shows where the root
+  is — its MAC and the path cost from there — on hover. The root is the first
+  thing you check in an STP layout: does it sit on the core where it belongs, or
+  did an access switch with a lower priority pull it over (the classic result of
+  plugging in an old switch left at priority 0). The `NT Spanning-Tree by SNMP`
+  template now walks `dot1dStpDesignatedRoot` and `dot1dStpRootCost` alongside
+  the existing columns and derives three small items (`nt.stp.root`,
+  `nt.stp.self`, `nt.stp.rootcost`); `StpRootResolver` compares the root
+  bridge-id's MAC against the switch's own to decide who is root. **Re-import the
+  template** (*Update existing* for items) to pick up the new columns.
+
+  This is the **CIST / VLAN 1** root only: the plain BRIDGE-MIB reports the
+  common-instance root on an MSTP switch, or VLAN 1 on PVST. The per-MSTI or
+  per-VLAN root needs the extended MIBs (often a VLAN-context community) and
+  stays a separate, hardware-specific step.
+
+## v5.6.14 — 2026-11-24
+
+### Fixed
+
+- **Ambiguous LLDP neighbours are now resolved by proxy when the map spans
+  several tenants.** A shared private address (`192.168.1.1` lives in every
+  second network) or a shared short name matches several hosts, which until now
+  meant *no edge* — the safe choice, but it also dropped the legitimate link to
+  the reporter's own device. An LLDP neighbour is physically adjacent, so it is
+  almost always at the same site, behind the same Zabbix proxy as the reporting
+  device. When exactly one of the ambiguous candidates shares the reporter's
+  proxy (or proxy group), that one is now taken; the edge is labelled *proxy* in
+  the tooltip so its origin stays visible. Several candidates on the same proxy,
+  or a server-monitored reporter with no tenant boundary, still stay ambiguous —
+  the tie-breaker only narrows, it never invents a link, and a unique match
+  across proxy boundaries (a core switch at the server linking to an edge switch
+  behind a proxy) is unaffected. Closes the last, non-binding item from
+  [#14](https://github.com/linuser/zabbix-network-topology/issues/14).
+
 ## v5.6.13 — 2026-11-17
 
 ### New

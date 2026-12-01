@@ -14,8 +14,8 @@
 # PHP-View liefert 200, haengen aber client-seitig auf "Loading..." (Zabbix'
 # Widget-JS-Basisklasse unterscheidet sich zwischen 7.0 und 7.4). Zum Nachtesten
 # die zwei Widget-Verzeichnisse stagen und die Mounts unten einkommentieren:
-#   rsync -a ../../widget/        module/network_topology_widget/
-#   rsync -a ../../widget_health/ module/network_topology_health_widget/
+#   rsync -a ../../widgets/widget/        module/network_topology_widget/
+#   rsync -a ../../widgets/widget_health/ module/network_topology_health_widget/
 
 services:
   db:

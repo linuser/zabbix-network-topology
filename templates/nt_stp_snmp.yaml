@@ -82,7 +82,7 @@ zabbix_export:
         - uuid: f9a6280241b84718ad623320b1b77c80
           name: 'STP: port-state table (SNMP walk)'
           type: SNMP_AGENT
-          snmp_oid: 'walk[1.3.6.1.2.1.17.2.15.1.3,1.3.6.1.2.1.17.1.4.1.2,1.3.6.1.2.1.17.2.15.1.8,1.3.6.1.2.1.17.2.15.1.9,1.3.6.1.2.1.17.1.1]'
+          snmp_oid: 'walk[1.3.6.1.2.1.17.2.15.1.3,1.3.6.1.2.1.17.1.4.1.2,1.3.6.1.2.1.17.2.15.1.8,1.3.6.1.2.1.17.2.15.1.9,1.3.6.1.2.1.17.1.1,1.3.6.1.2.1.17.2.5,1.3.6.1.2.1.17.2.6]'
           key: nt.stp.walk
           delay: '{$NT.STP.INTERVAL}'
           history: 1h
@@ -97,6 +97,15 @@ zabbix_export:
               dot1dStpPortDesignatedBridge 1.3.6.1.2.1.17.2.15.1.8  (bridge-id at the other end)
               dot1dStpPortDesignatedPort   1.3.6.1.2.1.17.2.15.1.9  (port-id at the other end)
               dot1dBaseBridgeAddress       1.3.6.1.2.1.17.1.1.0     (own bridge MAC)
+              dot1dStpDesignatedRoot       1.3.6.1.2.1.17.2.5.0     (root bridge-id of the tree)
+              dot1dStpRootCost             1.3.6.1.2.1.17.2.6.0     (path cost to the root, 0 = this is root)
+
+            The last two columns feed the root-bridge view: the module compares
+            the root bridge-id's MAC against this switch's own bridge MAC
+            (nt.stp.self) to tell whether it IS the root, and shows the root's
+            MAC/priority and the distance otherwise (StpRootResolver). This is
+            the CIST / VLAN-1 root only -- on an MSTP/PVST switch the per-MSTI or
+            per-VLAN root needs the extended MIBs (see the note above).
 
             Discovery and the per-port state item hang off this walk as DEPENDENT
             and parse its text, so there is not a single instance-exact GET -- the
@@ -109,6 +118,72 @@ zabbix_export:
             forwarding partner (StpLoopResolver decodes it). The module reads this
             item directly, so it carries a short history (1h) -- unlike the LLDP
             walk, whose value only feeds dependents.
+        - uuid: 97a7a7819dcf439aab52d419e352fe25
+          name: 'STP: root bridge-id'
+          type: DEPENDENT
+          key: nt.stp.root
+          value_type: TEXT
+          delay: '0'
+          master_item:
+            key: nt.stp.walk
+          preprocessing:
+            - type: REGEX
+              parameters:
+                - '(?m)^\.?1\.3\.6\.1\.2\.1\.17\.2\.5\.0 = [A-Za-z0-9-]+: (.+?)\s*$'
+                - '\1'
+              error_handler: DISCARD_VALUE
+          history: 7d
+          trends: '0'
+          description: |
+            dot1dStpDesignatedRoot (BRIDGE-MIB 1.3.6.1.2.1.17.2.5.0): the 8-byte
+            bridge-id of the spanning-tree root (2-byte priority + 6-byte MAC),
+            as the hex string from the walk. The module compares its MAC against
+            this switch's own bridge MAC (nt.stp.self) to mark the root bridge on
+            the map, and shows the root's MAC/priority otherwise. CIST / VLAN-1
+            only -- see the walk item's note on MSTP/PVST.
+        - uuid: 72b8b466d5bd42409588479586add5a6
+          name: 'STP: own bridge address'
+          type: DEPENDENT
+          key: nt.stp.self
+          value_type: TEXT
+          delay: '0'
+          master_item:
+            key: nt.stp.walk
+          preprocessing:
+            - type: REGEX
+              parameters:
+                - '(?m)^\.?1\.3\.6\.1\.2\.1\.17\.1\.1\.0 = [A-Za-z0-9-]+: (.+?)\s*$'
+                - '\1'
+              error_handler: DISCARD_VALUE
+          history: 7d
+          trends: '0'
+          description: |
+            dot1dBaseBridgeAddress (BRIDGE-MIB 1.3.6.1.2.1.17.1.1.0): this
+            switch's own 6-byte bridge MAC, as hex. The module compares it to the
+            root bridge-id (nt.stp.root) to decide whether this switch is the STP
+            root. Kept in the STP template itself so root detection does not hang
+            off the LLDP template.
+        - uuid: 5c38fe7dc5c440a882dda1edd9e605c8
+          name: 'STP: path cost to root'
+          type: DEPENDENT
+          key: nt.stp.rootcost
+          value_type: UNSIGNED
+          delay: '0'
+          master_item:
+            key: nt.stp.walk
+          preprocessing:
+            - type: REGEX
+              parameters:
+                - '(?m)^\.?1\.3\.6\.1\.2\.1\.17\.2\.6\.0 = [A-Za-z0-9-]+: (\d+)'
+                - '\1'
+              error_handler: DISCARD_VALUE
+          history: 7d
+          trends: '0'
+          description: |
+            dot1dStpRootCost (BRIDGE-MIB 1.3.6.1.2.1.17.2.6.0): the sum of the
+            path costs from this switch to the root. 0 means this switch IS the
+            root. The module shows it as the distance to the root in the detail
+            panel.
         - uuid: bb4420fb32fa46cf8196cc25c7fb44bc
           name: 'Broadcast: in-packets table (SNMP walk)'
           type: SNMP_AGENT

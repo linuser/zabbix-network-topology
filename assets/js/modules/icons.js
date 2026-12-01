@@ -113,7 +113,10 @@ export function makeNodeImage(d) {
         d.unavailable ? 1 : 0, dark ? 'd' : 'l',
         // WLAN-Client-Zahl (AP-Badge) gehoert in den Schluessel, sonst zeigt der
         // Bild-Cache die alte Zahl nach einer Aenderung.
-        (typeof d.wlan_clients === 'number') ? d.wlan_clients : ''
+        (typeof d.wlan_clients === 'number') ? d.wlan_clients : '',
+        // Root-Bridge-Marker — sonst behaelt der Bild-Cache die Krone (oder ihr
+        // Fehlen) nach einem Wechsel der Wurzel bei.
+        d._stpRoot ? 1 : 0
     ].join('|');
     if (_imgCache[key]) return _imgCache[key];
 
@@ -309,6 +312,22 @@ export function makeNodeImage(d) {
         p += '<text x="' + cX + '" y="' + cY + '" text-anchor="middle" dominant-baseline="central"'
            + ' font-family="sans-serif" font-size="' + (cLabel.length > 2 ? 8 : 10) + '"'
            + ' font-weight="700" fill="white">' + cLabel + '</text>';
+    }
+
+    // Root-Bridge-Marker (STP): kleine Krone oben LINKS. Oben rechts sitzen
+    // Problem/Maintenance, unten rechts das WLAN-Badge — die linke obere Ecke
+    // ist frei. Lila, damit es sich von Rot (Problem), Orange (Maintenance) und
+    // Blau (WLAN) abhebt. Die Wurzel ist der "Koenig" des Spanning-Tree, daher
+    // die Krone. Nur am Host, der die Wurzel IST (CIST/VLAN 1).
+    if (d._stpRoot) {
+        const rR = 10;
+        const rX = rR + 2;
+        const rY = rR + 2;
+        p += '<circle cx="' + rX + '" cy="' + rY + '" r="' + rR + '" fill="#a855f7" stroke="white" stroke-width="1.5"/>';
+        // Krone als gefuelltes Polygon: Grundlinie + drei Zacken mit Taelern.
+        p += '<g transform="translate(' + rX + ',' + rY + ') scale(0.5)" fill="white" stroke="none">';
+        p += '<path d="M -9 5 L -9 -4 L -4 0 L 0 -6 L 4 0 L 9 -4 L 9 5 Z"/>';
+        p += '</g>';
     }
 
     // Maintenance-Badge: oranger Schraubenschlüssel oben rechts. Wenn auch ein

@@ -6,6 +6,7 @@ declare(strict_types = 1);
 namespace Modules\NetworkTopology\Actions;
 
 use API;
+use Modules\NetworkTopology\Topology\TrendRegression;
 
 /**
  * NetworkTopologyCapacityForecast
@@ -214,30 +215,25 @@ class NetworkTopologyCapacityForecast extends NetworkTopologyController {
     }
 
     /**
-     * Kleinste-Quadrate-Gerade durch (clock, bps).
-     * slope = bps pro Sekunde, now = Geradenwert bei $now (geclampt >= 0).
+     * Kleinste-Quadrate-Gerade durch (clock, bps), plus R^2.
+     * slope = bps pro Sekunde, now = Geradenwert bei $now (geclampt >= 0),
+     * r2 = Guete des Fits (0..1) — das Frontend dimmt die Jahresprojektion, wenn
+     * der Trend verrauscht ist. Die Mathematik liegt seit 5.6.16 in der reinen,
+     * getesteten TrendRegression; hier bleibt nur das bps-Clampen.
      */
     private function regress(array $points, int $now): ?array {
-        $n = count($points);
-        if ($n < self::MIN_POINTS) return null;
-        ksort($points);
-        $t0 = array_key_first($points);
-        $sx = $sy = $sxx = $sxy = 0.0;
-        foreach ($points as $clk => $v) {
-            $x = (float) ($clk - $t0);
-            $sx  += $x;
-            $sy  += $v;
-            $sxx += $x * $x;
-            $sxy += $x * $v;
+        $fit = TrendRegression::fit($points, self::MIN_POINTS);
+        if ($fit === null) {
+            return null;
         }
-        $den = $n * $sxx - $sx * $sx;
-        if ($den == 0.0) return null;
-        $slope = ($n * $sxy - $sx * $sy) / $den;
-        $icept = ($sy - $slope * $sx) / $n;
+        $now_val = $fit['intercept'] + $fit['slope'] * ($now - $fit['t0']);
         return [
-            'slope' => $slope,
-            'now'   => max(0.0, $icept + $slope * ($now - $t0)),
-            'n'     => $n,
+            'slope' => $fit['slope'],
+            // bps hat keine Obergrenze — nur gegen Null clampen, damit eine
+            // fallende Gerade nicht negativ projiziert.
+            'now'   => max(0.0, $now_val),
+            'n'     => $fit['n'],
+            'r2'    => $fit['r2'],
         ];
     }
 

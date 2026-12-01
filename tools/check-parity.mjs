@@ -57,7 +57,7 @@ function read(path) {
 
 const HEALTH_FILES = {
     'render-health.js': 'assets/js/modules/render-health.js',
-    'widget_health':    'widget_health/assets/js/widget.class.js'
+    'widget_health':    'widgets/widget_health/assets/js/widget.class.js'
 };
 
 /** Gewichte: aus "(s.offline / t) * 40" wird {offline: 40, ...}. */
@@ -160,20 +160,22 @@ if (extraction_ok) {
 // sync-widget-shared.mjs.
 
 const VIER = [
-    'widget/assets/js/widget.class.js',
-    'widget_health/assets/js/widget.class.js',
-    'widget_table/assets/js/widget.class.js',
-    'widget_kpi/assets/js/widget.class.js',
+    'widgets/widget/assets/js/widget.class.js',
+    'widgets/widget_health/assets/js/widget.class.js',
+    'widgets/widget_table/assets/js/widget.class.js',
+    'widgets/widget_kpi/assets/js/widget.class.js',
     // widget_plan nutzt alle drei Bloecke (siehe sync-widget-shared.mjs) —
-    // der Name VIER ist historisch, es sind sechs.
-    'widget_plan/assets/js/widget.class.js',
-    'widget_wlan/assets/js/widget.class.js'
+    // der Name VIER ist historisch, es sind inzwischen acht.
+    'widgets/widget_plan/assets/js/widget.class.js',
+    'widgets/widget_wlan/assets/js/widget.class.js',
+    'widgets/widget_neighbours/assets/js/widget.class.js',
+    'widgets/widget_insights/assets/js/widget.class.js'
 ];
 const BLOCKS = [
     { name: 'NtFetchJson',  re: /if \(!window\.NtFetchJson\) \{[\s\S]*?\n\}\n/,
-      files: [...VIER, 'widget_items/assets/js/widget.class.js', 'widget_faceplate/assets/js/widget.class.js'] },
+      files: [...VIER, 'widgets/widget_items/assets/js/widget.class.js', 'widgets/widget_faceplate/assets/js/widget.class.js'] },
     { name: 'NtTheme',      re: /if \(!window\.NtTheme\) \{[\s\S]*?\n\}\n/,
-      files: [...VIER, 'widget_items/assets/js/widget.class.js', 'widget_faceplate/assets/js/widget.class.js'] },
+      files: [...VIER, 'widgets/widget_items/assets/js/widget.class.js', 'widgets/widget_faceplate/assets/js/widget.class.js'] },
     { name: 'NtWidgetData', re: /if \(!window\.NtWidgetData\) \{[\s\S]*?\n\}\n/,
       files: VIER },
 ];

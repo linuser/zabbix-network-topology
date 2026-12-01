@@ -243,7 +243,7 @@ npm run build        # -> assets/js/dist/nt-bundle.js
 
 Replace the `network_topology` directory with the new version, `chown`, reload php-fpm. The map layout and manual links are stored server-side and survive regardless; pins, notes and presets live in the browser `localStorage`.
 
-**"Scan directory" is for new module *directories*, not for new actions.** This page said the opposite for a long time, and it is wrong: `CModuleManager::loadManifest()` reads `manifest.json` from disk on every request, and the `module` table stores only the path, the status and the config. So a version that adds actions to a module Zabbix already knows works the moment the files are in place — measured on 7.4 on 2026-09-02 and read in the 7.0.30 source on 2026-09-25. What *does* need "Scan directory" is a module Zabbix has never seen: the eight widgets are separate modules, so installing one for the first time needs it. When in doubt, run it — one click, and it breaks nothing.
+**"Scan directory" is for new module *directories*, not for new actions.** This page said the opposite for a long time, and it is wrong: `CModuleManager::loadManifest()` reads `manifest.json` from disk on every request, and the `module` table stores only the path, the status and the config. So a version that adds actions to a module Zabbix already knows works the moment the files are in place — measured on 7.4 on 2026-09-02 and read in the 7.0.30 source on 2026-09-25. What *does* need "Scan directory" is a module Zabbix has never seen: the ten widgets are separate modules, so installing one for the first time needs it. When in doubt, run it — one click, and it breaks nothing.
 
 > **From 5.5.0 to 5.6.0:** replace the directory, `chown`, reload php-fpm, and
 > reload the topology page once with a cache bypass (the bundle changed). The
@@ -277,7 +277,7 @@ Replace the `network_topology` directory with the new version, `chown`, reload p
 > and **no "Scan directory" needed** — see the note above on why a new action
 > inside an existing module does not require one. Replace the directory,
 > `chown`, reload php-fpm. No template changed. Reload the page once with a
-> cache bypass: the bundle **and all five widget scripts** changed, and a
+> cache bypass: the bundle **and all ten widget scripts** changed, and a
 > dashboard serving a cached widget script keeps the old error handling.
 
 > **From 5.0 to 5.1:** three actions were added (`links`, `positions`, `portscan`). Without "Scan directory" the map still loads, but manual links and the saved node layout stop with "Unknown action". `nt-install.sh update` points this out whenever it finds new actions; `nt-install.sh check` reports the installed version and the widgets present.
@@ -709,7 +709,7 @@ npm run build        # -> assets/js/dist/nt-bundle.js
 
 Verzeichnis `network_topology` durch die neue Version ersetzen, `chown`, php-fpm reload. Kartenanordnung und manuelle Links liegen serverseitig und bleiben ohnehin erhalten; Pins, Notizen und Presets im Browser-`localStorage`.
 
-**„Scan directory" ist für neue Modul-*Verzeichnisse* da, nicht für neue Actions.** Hier stand lange das Gegenteil, und das ist falsch: `CModuleManager::loadManifest()` liest `manifest.json` bei jeder Anfrage von der Platte, und in der Tabelle `module` stehen nur Pfad, Status und Konfiguration. Eine Version, die einem bereits registrierten Modul Actions hinzufügt, funktioniert also, sobald die Dateien liegen — am 2026-09-02 auf 7.4 gemessen und am 2026-09-25 im Quelltext von 7.0.30 nachgelesen. **Nötig** ist „Scan directory" für ein Modul, das Zabbix noch nie gesehen hat: die acht Widgets sind eigene Module, ihre Erstinstallation braucht es. Im Zweifel einfach ausführen — ein Klick, und es macht nichts kaputt.
+**„Scan directory" ist für neue Modul-*Verzeichnisse* da, nicht für neue Actions.** Hier stand lange das Gegenteil, und das ist falsch: `CModuleManager::loadManifest()` liest `manifest.json` bei jeder Anfrage von der Platte, und in der Tabelle `module` stehen nur Pfad, Status und Konfiguration. Eine Version, die einem bereits registrierten Modul Actions hinzufügt, funktioniert also, sobald die Dateien liegen — am 2026-09-02 auf 7.4 gemessen und am 2026-09-25 im Quelltext von 7.0.30 nachgelesen. **Nötig** ist „Scan directory" für ein Modul, das Zabbix noch nie gesehen hat: die zehn Widgets sind eigene Module, ihre Erstinstallation braucht es. Im Zweifel einfach ausführen — ein Klick, und es macht nichts kaputt.
 
 > **Von 5.5.0 auf 5.6.0:** Verzeichnis ersetzen, `chown`, php-fpm neu laden und
 > die Topologie-Seite einmal mit Cache-Bypass neu laden (das Bundle hat sich
@@ -746,7 +746,7 @@ Verzeichnis `network_topology` durch die neue Version ersetzen, `chown`, php-fpm
 > und **kein „Scan directory" nötig** — eine neue Action in einem Modul, das
 > Zabbix schon kennt, verlangt keines. Verzeichnis ersetzen, `chown`, php-fpm
 > neu laden. Kein Template hat sich geändert. Einmal mit Cache-Umgehung neu
-> laden: das Bundle **und alle fünf Widget-Skripte** haben sich geändert, und
+> laden: das Bundle **und alle zehn Widget-Skripte** haben sich geändert, und
 > ein Dashboard, das ein zwischengespeichertes Widget-Skript ausliefert,
 > behält die alte Fehlerbehandlung.
 

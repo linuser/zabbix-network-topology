@@ -78,6 +78,13 @@ final class NodeBuilder {
         // einzelnes Reconverge ist ein kurzer Blip, ein Loop haelt es oben.
         $host_stp_churn     = $metrics['stp_churn'] ?? [];
         $STP_CHURN_THRESH   = 0.1;
+        // Root-Bridge: die Hex-Werte der Wurzel-Bridge-ID, der eigenen MAC und
+        // die Pfadkosten je Host. StpRootResolver entscheidet daraus, ob der
+        // Host die Wurzel IST und wo die Wurzel sonst liegt (CIST/VLAN 1 —
+        // nicht je MSTI/VLAN, s. Template). Selbst-enthalten im STP-Template.
+        $host_stp_root      = $metrics['stp_root'] ?? [];
+        $host_stp_self      = $metrics['stp_self'] ?? [];
+        $host_stp_rootcost  = $metrics['stp_rootcost'] ?? [];
         // Broadcast-Storm (Stufe 3b): hoechste Broadcast-Paketrate ueber die Ports
         // eines Hosts. Normal sind ein paar Pakete/s (ARP/DHCP); ein Loop treibt die
         // Schleifen-Ports in die Tausende. Schwelle als Konstante wie oben.
@@ -255,6 +262,16 @@ final class NodeBuilder {
                 // Zeitangabe, was OK ist.
             }
 
+            // Root-Bridge aus den STP-Walk-Skalaren bestimmen (CIST/VLAN 1).
+            // Nur wenn der Host ueberhaupt die Wurzel-ID meldet; sonst null,
+            // und die Node-Felder bleiben leer (keine erfundene Wurzel).
+            $stp_root_info = isset($host_stp_root[$hid])
+                ? StpRootResolver::rootInfo(
+                    (string) $host_stp_root[$hid],
+                    (string) ($host_stp_self[$hid] ?? ''),
+                    $host_stp_rootcost[$hid] ?? null)
+                : null;
+
             $nodes[] = [
                 'id'          => $hid,
                 'label'       => $h['name'] !== '' ? $h['name'] : $h['host'],
@@ -293,6 +310,13 @@ final class NodeBuilder {
                 // das Panel sie zeigen kann.
                 'stp_churn'   => isset($host_stp_churn[$hid]) && $host_stp_churn[$hid] > $STP_CHURN_THRESH,
                 'stp_churn_rate' => isset($host_stp_churn[$hid]) ? round((float) $host_stp_churn[$hid], 3) : null,
+                // Root-Bridge (CIST/VLAN 1): ist dieser Switch die Wurzel, und
+                // wo liegt sie sonst. Felder nur gesetzt, wenn STP-Root-Daten da
+                // sind — sonst null/false, kein Marker, keine erfundene Wurzel.
+                'stp_is_root'   => $stp_root_info['is_root'] ?? false,
+                'stp_root_mac'  => $stp_root_info['root_mac'] ?? null,
+                'stp_root_prio' => $stp_root_info['root_priority'] ?? null,
+                'stp_root_cost' => $stp_root_info['cost'] ?? null,
                 // Broadcast-Storm: lautester Port ueber der Schwelle = aktiver Loop.
                 'bcast_storm' => isset($host_bcast_max[$hid]) && $host_bcast_max[$hid] > $BCAST_STORM_THRESH,
                 'bcast_rate'  => isset($host_bcast_max[$hid]) ? round((float) $host_bcast_max[$hid]) : null,

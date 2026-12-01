@@ -704,7 +704,11 @@ class NetworkTopologyData extends NetworkTopologyController {
                     // nt.stp.topchanges = Topology-Change-Rate (Loop-Fruehwarnung).
                     // nt.if.bcast[ifIndex] = Broadcast-Paketrate je Port (Storm, 3b).
                     // nt.mac.flap = MACs mit Portwechsel (Trapper, MAC-Flap, 3c).
+                    // nt.stp.root/.self/.rootcost = Root-Bridge-Erkennung
+                    // (dot1dStpDesignatedRoot vs eigene MAC + Pfadkosten); kleine
+                    // Skalare aus dem Walk, damit der Graph nicht den Walk-Text zieht.
                     'nt.if.stp', 'nt.stp.topchanges', 'nt.if.bcast', 'nt.mac.flap',
+                    'nt.stp.root', 'nt.stp.self', 'nt.stp.rootcost',
                     // VLAN-Tabellen (NT VLAN by SNMP): EIN Walk-Text, den
                     // MetricExtractor per VlanParser in die VLAN-Mitgliedschaft
                     // je Host zerlegt (VLAN-Filter: Knoten + Kanten, 3.5b).

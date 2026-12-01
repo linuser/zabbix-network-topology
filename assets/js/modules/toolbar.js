@@ -153,11 +153,29 @@ export function setupToolbar(cy, wrap, nodes, groupNames, isDark, useLayout) {
             if (!drin) {
                 const fn = root.requestFullscreen || root.webkitRequestFullscreen;
                 if (!fn) { toast(t('toolbar.fullscreen.unsupported'), 'warn', 6000); return; }
+                // document.fullscreenEnabled ist das kanonische Signal, OB der
+                // Browser Vollbild ueberhaupt erlaubt — unabhaengig davon, ob die
+                // Methode existiert. Es ist false, wenn eine Permissions-Policy
+                // Vollbild sperrt: entweder liegt die Seite in einem <iframe> ohne
+                // allow="fullscreen", oder der vorgelagerte Webserver schickt einen
+                // Permissions-Policy/Feature-Policy-Header mit fullscreen=(). Genau
+                // dann rejectet requestFullscreen() mit leerer Message, und von
+                // aussen sah das aus wie "Vollbild ist grundlos kaputt" — der im
+                // ROADMAP als ungeklaert vermerkte Fall. Nur bei einem definitiven
+                // false hart abfangen; fehlt das Flag (undefined), weiter wie bisher
+                // und die Promise-Rejection unten uebernimmt.
+                const erlaubt = ('fullscreenEnabled' in document)
+                    ? document.fullscreenEnabled
+                    : document.webkitFullscreenEnabled;
+                if (erlaubt === false) {
+                    toast(t('toolbar.fullscreen.blocked'), 'warn', 10000);
+                    return;
+                }
                 const p = fn.call(root);
                 if (p && typeof p.catch === 'function') {
                     p.catch(function(err) {
                         toast(t('toolbar.fullscreen.denied', {
-                            err: (err && err.message) || '?'
+                            err: (err && (err.message || err.name)) || '?'
                         }), 'warn', 8000);
                     });
                 }
@@ -169,7 +187,7 @@ export function setupToolbar(cy, wrap, nodes, groupNames, isDark, useLayout) {
                 }
             }
         } catch (err) {
-            toast(t('toolbar.fullscreen.denied', { err: (err && err.message) || '?' }), 'warn', 8000);
+            toast(t('toolbar.fullscreen.denied', { err: (err && (err.message || err.name)) || '?' }), 'warn', 8000);
         }
     });
     // Fullscreen-Toggle aendert die Canvas-Groesse, aber Cytoscape bekommt

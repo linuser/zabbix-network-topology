@@ -89,12 +89,12 @@ Zabbix 7.0 LTS / 7.4 / 8.0 frontend module for interactive network topology visu
 > | What | Needed? | Requires |
 > |---|---|---|
 > | **Main module** — the topology page | **required**, this is the product | Zabbix 7.0 LTS, 7.4 or 8.0 |
-> | **Eight dashboard widgets** — tiles for existing dashboards | optional extras | Zabbix **7.0 LTS, 7.4 or 8.0**, and the main module installed *and* enabled |
+> | **Ten dashboard widgets** — tiles for existing dashboards | optional extras | Zabbix **7.0 LTS, 7.4 or 8.0**, and the main module installed *and* enabled |
 >
 > The widgets read the main module's data action and load Cytoscape from its
 > assets; without it they show an error. Install the main module first.
 
-Highlights: live graph with severity rings · **port-to-port weathermap** (measured link utilisation) · **key-figure row** above the map · **ghost nodes** for devices reported via LLDP that have no host in Zabbix · what-if failure simulation & root cause · capacity forecast · maintenance straight from the map · health score per host group · geo map · **eight dashboard widgets** · wallboard mode · German/English UI.
+Highlights: live graph with severity rings · **port-to-port weathermap** (measured link utilisation) · **key-figure row** above the map · **ghost nodes** for devices reported via LLDP that have no host in Zabbix · what-if failure simulation & root cause · capacity forecast · maintenance straight from the map · health score per host group · geo map · **ten dashboard widgets** · wallboard mode · German/English UI.
 
 ### Features
 
@@ -236,14 +236,18 @@ Five separate widget modules render the main module's data as dashboard tiles. T
 
 | Directory | Widget | What it shows |
 |---|---|---|
-| [`widget/`](widget/) | **NT Topology** | topology graph, reduced tech/mgmt view |
-| [`widget_health/`](widget_health/) | **NT Health Score** | health score per host group |
-| [`widget_table/`](widget_table/) | **NT Table** | table (status/CPU/mem/ping/traffic/problems) |
-| [`widget_kpi/`](widget_kpi/) | **NT KPI** | key figures as a ring (severity distribution with the host count in the middle) or as a grid |
-| [`widget_items/`](widget_items/) | **NT Items** | one item pattern pivoted across all hosts of the selected groups |
-| [`widget_faceplate/`](widget_faceplate/) | **NT Faceplate** | front panel of one switch (8+2 … 48+6 ports): link state or speed per port, PoE, LLDP neighbour on hover, and an STP-blocked port / self-loop marked on the panel |
+| [`widgets/widget/`](widgets/widget/) | **NT Topology** | topology graph, reduced tech/mgmt view |
+| [`widgets/widget_health/`](widgets/widget_health/) | **NT Health Score** | health score per host group |
+| [`widgets/widget_table/`](widgets/widget_table/) | **NT Table** | table (status/CPU/mem/ping/traffic/problems) |
+| [`widgets/widget_kpi/`](widgets/widget_kpi/) | **NT KPI** | key figures as a ring (severity distribution with the host count in the middle) or as a grid |
+| [`widgets/widget_items/`](widgets/widget_items/) | **NT Items** | one item pattern pivoted across all hosts of the selected groups |
+| [`widgets/widget_faceplate/`](widgets/widget_faceplate/) | **NT Faceplate** | front panel of one switch (8+2 … 48+6 ports): link state or speed per port, PoE, LLDP neighbour on hover, and an STP-blocked port / self-loop marked on the panel |
+| [`widgets/widget_plan/`](widgets/widget_plan/) | **NT Plan** | floor plan or aerial image as a read-only tile, with device markers coloured by severity |
+| [`widgets/widget_wlan/`](widgets/widget_wlan/) | **NT WLAN** | access points as a table: radios (channel + standard per band), client count, CPU/memory, status |
+| [`widgets/widget_neighbours/`](widgets/widget_neighbours/) | **NT Neighbours** | one host and what hangs off it — one row per cable (neighbour, local port, speed, utilisation, traffic, status) |
+| [`widgets/widget_insights/`](widgets/widget_insights/) | **NT Insights** | reports on the topology instead of drawing it: headline counts, anomalies (STP churn, broadcast storm, MAC flapping, LLDP gaps, self-loops), and the busiest links |
 
-All consume the same `network.topology.data` action (no second backend) and share its response: with several tiles on one dashboard the action is fetched **once**, not per tile. **Prerequisite:** the main module installed and enabled.
+Most consume the same `network.topology.data` action (no second backend) and share its response: with several tiles on one dashboard the action is fetched **once**, not per tile. **Prerequisite:** the main module installed and enabled.
 
 > **The widgets do not work standalone** — for two reasons: the data action `network.topology.data` is registered by the **main module**, and the topology widget additionally loads Cytoscape.js from its directory (`modules/network_topology/assets/js/`), so the ~360 KB library ships only once. Without the main module — or with it disabled — the tiles show an error ("main module unreachable" / "Cytoscape.js not loaded"). So install in this order: **main module first, widgets second.**
 
@@ -309,12 +313,12 @@ found had been in the module since the code was written.
 > | Was | Nötig? | Braucht |
 > |---|---|---|
 > | **Hauptmodul** — die Topologie-Seite | **erforderlich**, das ist das Produkt | Zabbix 7.0 LTS oder 7.4 |
-> | **Acht Dashboard-Widgets** — Kacheln für bestehende Dashboards | optionale Zugabe | Zabbix **7.0 LTS, 7.4 oder 8.0**, dazu das installierte *und* aktivierte Hauptmodul |
+> | **Zehn Dashboard-Widgets** — Kacheln für bestehende Dashboards | optionale Zugabe | Zabbix **7.0 LTS, 7.4 oder 8.0**, dazu das installierte *und* aktivierte Hauptmodul |
 >
 > Die Widgets nutzen die Daten-Action des Hauptmoduls und laden Cytoscape aus
 > dessen Assets; ohne es zeigen sie eine Fehlermeldung. Erst das Hauptmodul.
 
-Highlights: Live-Graph mit Severity-Ringen · **Port-zu-Port-Weathermap** (gemessene Link-Auslastung) · **Kennzahlen-Zeile** über der Karte · **Ghost-Knoten** für per LLDP gemeldete Geräte ohne Host in Zabbix, **unüberwachte Endgeräte je Switch gebündelt** · What-if-Ausfallsimulation & Root-Cause · Kapazitäts-Forecast · Wartung direkt aus der Karte · Health-Score pro Hostgruppe · Geo-Karte · **acht Dashboard-Widgets** · Wallboard-Modus · DE/EN.
+Highlights: Live-Graph mit Severity-Ringen · **Port-zu-Port-Weathermap** (gemessene Link-Auslastung) · **Kennzahlen-Zeile** über der Karte · **Ghost-Knoten** für per LLDP gemeldete Geräte ohne Host in Zabbix, **unüberwachte Endgeräte je Switch gebündelt** · What-if-Ausfallsimulation & Root-Cause · Kapazitäts-Forecast · Wartung direkt aus der Karte · Health-Score pro Hostgruppe · Geo-Karte · **zehn Dashboard-Widgets** · Wallboard-Modus · DE/EN.
 
 ### Features
 
@@ -458,14 +462,18 @@ Fünf separate Widget-Module rendern die Daten des Hauptmoduls in Dashboard-Kach
 
 | Verzeichnis | Widget | Inhalt |
 |---|---|---|
-| [`widget/`](widget/) | **NT Topology** | Topologie-Graph, reduzierte Tech-/Mgmt-Sicht |
-| [`widget_health/`](widget_health/) | **NT Health Score** | Health-Score pro Hostgruppe |
-| [`widget_table/`](widget_table/) | **NT Table** | Tabelle (Status/CPU/Mem/Ping/Traffic/Probleme) |
-| [`widget_kpi/`](widget_kpi/) | **NT KPI** | Kennzahlen als Ring (Severity-Verteilung mit Host-Zahl in der Mitte) oder als Raster |
-| [`widget_items/`](widget_items/) | **NT Items** | ein Item-Muster über alle Hosts der gewählten Gruppen gepivotet |
-| [`widget_faceplate/`](widget_faceplate/) | **NT Faceplate** | Frontansicht eines Switches (8+2 … 48+6 Ports): Link-Status oder -Speed je Port, PoE, LLDP-Nachbar im Tooltip, und ein STP-geblockter Port / Selbst-Loop auf der Blende markiert |
+| [`widgets/widget/`](widgets/widget/) | **NT Topology** | Topologie-Graph, reduzierte Tech-/Mgmt-Sicht |
+| [`widgets/widget_health/`](widgets/widget_health/) | **NT Health Score** | Health-Score pro Hostgruppe |
+| [`widgets/widget_table/`](widgets/widget_table/) | **NT Table** | Tabelle (Status/CPU/Mem/Ping/Traffic/Probleme) |
+| [`widgets/widget_kpi/`](widgets/widget_kpi/) | **NT KPI** | Kennzahlen als Ring (Severity-Verteilung mit Host-Zahl in der Mitte) oder als Raster |
+| [`widgets/widget_items/`](widgets/widget_items/) | **NT Items** | ein Item-Muster über alle Hosts der gewählten Gruppen gepivotet |
+| [`widgets/widget_faceplate/`](widgets/widget_faceplate/) | **NT Faceplate** | Frontansicht eines Switches (8+2 … 48+6 Ports): Link-Status oder -Speed je Port, PoE, LLDP-Nachbar im Tooltip, und ein STP-geblockter Port / Selbst-Loop auf der Blende markiert |
+| [`widgets/widget_plan/`](widgets/widget_plan/) | **NT Plan** | Grundriss oder Luftbild als read-only Kachel, Geräte-Marker nach Severity gefärbt |
+| [`widgets/widget_wlan/`](widgets/widget_wlan/) | **NT WLAN** | Access Points als Tabelle: Funkbänder (Kanal + Standard je Band), Client-Zahl, CPU/Speicher, Status |
+| [`widgets/widget_neighbours/`](widgets/widget_neighbours/) | **NT Neighbours** | ein Host und was dranhängt — je Kabel eine Zeile (Nachbar, lokaler Port, Speed, Auslastung, Traffic, Status) |
+| [`widgets/widget_insights/`](widgets/widget_insights/) | **NT Insights** | berichtet über die Topologie, statt sie zu zeichnen: Kennzahlen, Auffälligkeiten (STP-Churn, Broadcast-Storm, MAC-Flapping, LLDP-Lücken, Selbst-Loops) und die lautesten Kanten |
 
-Alle nutzen dieselbe `network.topology.data`-Action (kein zweites Backend) und teilen sich deren Antwort: liegen mehrere Kacheln auf einem Dashboard, wird die Action **einmal** abgefragt, nicht je Kachel. **Voraussetzung:** Hauptmodul installiert + aktiviert.
+Die meisten nutzen dieselbe `network.topology.data`-Action (kein zweites Backend) und teilen sich deren Antwort: liegen mehrere Kacheln auf einem Dashboard, wird die Action **einmal** abgefragt, nicht je Kachel. **Voraussetzung:** Hauptmodul installiert + aktiviert.
 
 > **Die Widgets funktionieren nicht eigenständig** — und zwar aus zwei Gründen: Die Daten-Action `network.topology.data` registriert das **Hauptmodul**, und das Topologie-Widget lädt zusätzlich Cytoscape.js aus dessen Verzeichnis (`modules/network_topology/assets/js/`), damit die ~360 KB große Bibliothek nur einmal im Paket liegt. Fehlt oder deaktivierst du das Hauptmodul, zeigen die Kacheln eine Fehlermeldung („Hauptmodul nicht erreichbar" bzw. „Cytoscape.js not loaded"). Reihenfolge beim Installieren also: **erst Hauptmodul, dann Widgets.**
 

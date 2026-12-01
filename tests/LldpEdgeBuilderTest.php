@@ -932,6 +932,93 @@ $rIp4 = LldpEdgeBuilder::build($hIp4, [
 ]);
 check('kein Kurznamen-Treffer auf "192"', count($rIp4['edges']), 0);
 
+// ── Proxy-Tie-Breaker fuer mehrdeutige Treffer (#14 Punkt 4) ───────────────
+//
+// Dieselbe private Adresse (oder derselbe Kurzname) bei mehreren Mandanten
+// ist mehrdeutig → bis hierher KEINE Kante. Ein LLDP-Nachbar steht aber
+// physisch daneben, also am selben Standort = hinter demselben Proxy wie der
+// Melder. Teilt GENAU EIN Kandidat den Melder-Proxy, ist er gemeint. Namen
+// und IDs erfunden.
+echo "\n  LldpEdgeBuilder — Proxy-Tie-Breaker (#14 P4)\n\n";
+
+// Recovery: zwei Kunden, dieselbe .10, je eigener Proxy. Melder an Proxy 10.
+$hPx = [
+    'a1'     => ['host' => 'cust-a-sw',   'name' => 'cust-a-sw',   'proxyid' => '10', 'interfaces' => [['ip' => '192.168.1.10']]],
+    'b1'     => ['host' => 'cust-b-sw',   'name' => 'cust-b-sw',   'proxyid' => '20', 'interfaces' => [['ip' => '192.168.1.10']]],
+    'melder' => ['host' => 'cust-a-core', 'name' => 'cust-a-core', 'proxyid' => '10', 'interfaces' => [['ip' => '10.1.1.1']]],
+];
+$rPx = LldpEdgeBuilder::build($hPx, [
+    ['hostid' => 'melder', 'key_' => 'lldpRemSysName[0.1.1]', 'lastvalue' => '192.168.1.10', 'src' => 'lldp'],
+]);
+check('Tie-Break: Kante zum Host am Melder-Proxy', hasEdge($rPx['edges'], 'melder', 'a1'), true);
+check('Tie-Break: NICHT zum fremden Mandanten',    hasEdge($rPx['edges'], 'melder', 'b1'), false);
+check('Tie-Break: Art = proxy',                    ($rPx['edges'][0]['match'] ?? null), 'proxy');
+check('Tie-Break: nicht mehr mehrdeutig',          count($rPx['quality']['melder']['ambiguous'] ?? []), 0);
+
+// Sicherheit: beide Kandidaten am Melder-Proxy → kein eindeutiger Gewinner,
+// bleibt mehrdeutig (ein echter Konfig-Fehler des Kunden, nicht zu raten).
+$hPx2 = [
+    'a1'     => ['host' => 'dup-1', 'name' => 'dup-1', 'proxyid' => '10', 'interfaces' => [['ip' => '192.168.1.10']]],
+    'a2'     => ['host' => 'dup-2', 'name' => 'dup-2', 'proxyid' => '10', 'interfaces' => [['ip' => '192.168.1.10']]],
+    'melder' => ['host' => 'core',  'name' => 'core',  'proxyid' => '10', 'interfaces' => [['ip' => '10.1.1.1']]],
+];
+$rPx2 = LldpEdgeBuilder::build($hPx2, [
+    ['hostid' => 'melder', 'key_' => 'lldpRemSysName[0.1.1]', 'lastvalue' => '192.168.1.10', 'src' => 'lldp'],
+]);
+check('zwei am selben Proxy: bleibt mehrdeutig',   count($rPx2['edges']), 0);
+check('zwei am selben Proxy: als mehrdeutig',      count($rPx2['quality']['melder']['ambiguous'] ?? []), 1);
+
+// Sicherheit: Melder am Server (kein Proxy) hat keine Mandantengrenze → kein
+// Tie-Break, bleibt mehrdeutig.
+$hPx3 = [
+    'a1'     => ['host' => 'cust-a-sw', 'name' => 'cust-a-sw', 'proxyid' => '10', 'interfaces' => [['ip' => '192.168.1.10']]],
+    'b1'     => ['host' => 'cust-b-sw', 'name' => 'cust-b-sw', 'proxyid' => '20', 'interfaces' => [['ip' => '192.168.1.10']]],
+    'melder' => ['host' => 'srv-core',  'name' => 'srv-core',  'interfaces' => [['ip' => '10.1.1.1']]],
+];
+$rPx3 = LldpEdgeBuilder::build($hPx3, [
+    ['hostid' => 'melder', 'key_' => 'lldpRemSysName[0.1.1]', 'lastvalue' => '192.168.1.10', 'src' => 'lldp'],
+]);
+check('Melder am Server: kein Tie-Break',          count($rPx3['edges']), 0);
+
+// Proxy-GRUPPE schlaegt proxyid: Melder und a1 in Gruppe 5 (proxyid 0 wie ein
+// Server-Host), b1 an Proxy 20. Genau a1 teilt die Gruppe → Kante zu a1.
+$hPx4 = [
+    'a1'     => ['host' => 'grp-a',    'name' => 'grp-a',    'proxyid' => '0', 'proxy_groupid' => '5', 'interfaces' => [['ip' => '192.168.1.10']]],
+    'b1'     => ['host' => 'px-b',     'name' => 'px-b',     'proxyid' => '20',                       'interfaces' => [['ip' => '192.168.1.10']]],
+    'melder' => ['host' => 'grp-core', 'name' => 'grp-core', 'proxyid' => '0', 'proxy_groupid' => '5', 'interfaces' => [['ip' => '10.1.1.1']]],
+];
+$rPx4 = LldpEdgeBuilder::build($hPx4, [
+    ['hostid' => 'melder', 'key_' => 'lldpRemSysName[0.1.1]', 'lastvalue' => '192.168.1.10', 'src' => 'lldp'],
+]);
+check('Proxy-Gruppe schlaegt proxyid: Kante zu a1', hasEdge($rPx4['edges'], 'melder', 'a1'), true);
+check('Proxy-Gruppe: Art = proxy',                  ($rPx4['edges'][0]['match'] ?? null), 'proxy');
+
+// Kurzname-Mehrdeutigkeit per Proxy aufgeloest: "sw1" trifft sw1.cust-a und
+// sw1.cust-b; a1 teilt den Melder-Proxy.
+$hPx5 = [
+    'a1'     => ['host' => 'sw1.cust-a.lan',  'name' => 'sw1.cust-a.lan',  'proxyid' => '10'],
+    'b1'     => ['host' => 'sw1.cust-b.lan',  'name' => 'sw1.cust-b.lan',  'proxyid' => '20'],
+    'melder' => ['host' => 'core.cust-a.lan', 'name' => 'core.cust-a.lan', 'proxyid' => '10'],
+];
+$rPx5 = LldpEdgeBuilder::build($hPx5, [
+    ['hostid' => 'melder', 'key_' => 'lldpRemSysName[0.1.1]', 'lastvalue' => 'sw1', 'src' => 'lldp'],
+]);
+check('Kurzname per Proxy aufgeloest: Kante zu a1', hasEdge($rPx5['edges'], 'melder', 'a1'), true);
+check('Kurzname per Proxy: Art = proxy',            ($rPx5['edges'][0]['match'] ?? null), 'proxy');
+
+// Gegenprobe: EINDEUTIGER Treffer ueber Proxy-Grenze bleibt unberuehrt — der
+// Tie-Break laeuft nur bei >1 Kandidat. Melder an Proxy 10, einziger .9.9-Host
+// an Proxy 20 → Kante bleibt, Art bleibt ip.
+$hPx6 = [
+    'only'   => ['host' => 'edge-sw',  'name' => 'edge-sw',  'proxyid' => '20', 'interfaces' => [['ip' => '192.168.9.9']]],
+    'melder' => ['host' => 'srv-core', 'name' => 'srv-core', 'proxyid' => '10', 'interfaces' => [['ip' => '10.1.1.1']]],
+];
+$rPx6 = LldpEdgeBuilder::build($hPx6, [
+    ['hostid' => 'melder', 'key_' => 'lldpRemSysName[0.1.1]', 'lastvalue' => '192.168.9.9', 'src' => 'lldp'],
+]);
+check('eindeutige Cross-Proxy-IP: Kante bleibt', hasEdge($rPx6['edges'], 'melder', 'only'), true);
+check('eindeutige Cross-Proxy-IP: Art bleibt ip', ($rPx6['edges'][0]['match'] ?? null), 'ip');
+
 // ── nt:uplink — der Admin sagt, wo das Kabel steckt (#18) ──────────────────
 //
 // Eine USV meldet keinen Nachbarn. Der Port am Switch ist trotzdem bekannt,

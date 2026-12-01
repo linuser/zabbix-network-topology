@@ -24,18 +24,28 @@ import { dirname, join } from 'node:path';
 
 const ROOT = join(dirname(fileURLToPath(import.meta.url)), '..');
 const QUELLE = join(ROOT, 'tools/widget-shared.js');
+// Die Widget-Pakete liegen seit der Ordner-Konsolidierung unter widgets/
+// (der Leaf-Name blieb, nur der Elternpfad kam dazu). Deploy liefert jeden
+// weiterhin als eigenes network_topology_*_widget/ aus — der Umzug ist rein
+// im Quellbaum.
 const VIER = [
-    'widget/assets/js/widget.class.js',
-    'widget_health/assets/js/widget.class.js',
-    'widget_table/assets/js/widget.class.js',
-    'widget_kpi/assets/js/widget.class.js',
+    'widgets/widget/assets/js/widget.class.js',
+    'widgets/widget_health/assets/js/widget.class.js',
+    'widgets/widget_table/assets/js/widget.class.js',
+    'widgets/widget_kpi/assets/js/widget.class.js',
     // widget_plan nutzt alle drei geteilten Bloecke (NtWidgetData fuer die
     // Knoten-Severity, NtFetchJson fuer den Plan-Endpunkt, NtTheme fuer spaetere
     // Dark-Mode-Feinheiten). Der Name VIER ist damit historisch — fuenf Ziele.
-    'widget_plan/assets/js/widget.class.js',
+    'widgets/widget_plan/assets/js/widget.class.js',
     // widget_wlan liest die Knoten ueber NtWidgetData und braucht NtTheme fuers
     // Dashboard-Theme — ebenfalls alle drei Bloecke.
-    'widget_wlan/assets/js/widget.class.js',
+    'widgets/widget_wlan/assets/js/widget.class.js',
+    // widget_neighbours holt die Knoten+Kanten ueber NtWidgetData (Host+Hop-
+    // Modus) und braucht NtTheme — alle drei Bloecke.
+    'widgets/widget_neighbours/assets/js/widget.class.js',
+    // widget_insights rechnet aus nodes/edges/lldp_quality (NtWidgetData) und
+    // braucht NtTheme — alle drei Bloecke.
+    'widgets/widget_insights/assets/js/widget.class.js',
 ];
 // Zwei Bloecke, verschiedene Ziele: NtFetchJson braucht auch widget_items
 // (eigene Action, derselbe 504), NtWidgetData ist auf network.topology.data
@@ -45,9 +55,9 @@ const VIER = [
 // waeren zwei Stellen, an denen sich die Blockgrenze verschieben kann.
 const BLOCKS = [
     { name: 'NtFetchJson',  re: /if \(!window\.NtFetchJson\) \{[\s\S]*?\n\}\n/,
-      ziele: [...VIER, 'widget_items/assets/js/widget.class.js', 'widget_faceplate/assets/js/widget.class.js'] },
+      ziele: [...VIER, 'widgets/widget_items/assets/js/widget.class.js', 'widgets/widget_faceplate/assets/js/widget.class.js'] },
     { name: 'NtTheme',      re: /if \(!window\.NtTheme\) \{[\s\S]*?\n\}\n/,
-      ziele: [...VIER, 'widget_items/assets/js/widget.class.js', 'widget_faceplate/assets/js/widget.class.js'] },
+      ziele: [...VIER, 'widgets/widget_items/assets/js/widget.class.js', 'widgets/widget_faceplate/assets/js/widget.class.js'] },
     { name: 'NtWidgetData', re: /if \(!window\.NtWidgetData\) \{[\s\S]*?\n\}\n/,
       ziele: VIER },
 ];

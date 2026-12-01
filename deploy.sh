@@ -84,6 +84,8 @@ build_release_zips() {
     local z_face="$out/network_topology_faceplate_widget.zip"
     local z_plan="$out/network_topology_plan_widget.zip"
     local z_wlan="$out/network_topology_wlan_widget.zip"
+    local z_neigh="$out/network_topology_neighbours_widget.zip"
+    local z_ins="$out/network_topology_insights_widget.zip"
 
     # ── JS-Bundle bauen (esbuild) ──────────────────────────────────────────
     # Das Frontend laedt EIN gebundeltes assets/js/dist/nt-bundle.js (kein Blob-
@@ -124,9 +126,7 @@ build_release_zips() {
         # loest, muss dort nachziehen.
         rsync -a \
             --exclude '.git' --exclude '.claude' --exclude '.vscode' --exclude '.idea' \
-            --exclude 'widget' --exclude 'widget_health' --exclude 'widget_table' \
-            --exclude 'widget_kpi' --exclude 'widget_items' --exclude 'widget_faceplate' \
-            --exclude 'widget_plan' --exclude 'widget_wlan' \
+            --exclude 'widgets' \
             --exclude '.github' --exclude 'screenshots' --exclude 'dashboards' \
             --exclude 'tools' --exclude 'templates' \
             --exclude 'node_modules' --exclude 'package.json' --exclude 'package-lock.json' \
@@ -147,15 +147,17 @@ build_release_zips() {
         echo "  → $z_main ($(du -h "$z_main" | cut -f1))"
     fi
     if [[ "$bmode" == "widgets" || "$bmode" == "all" ]]; then
-        rm -f "$z_widget" "$z_health" "$z_table" "$z_kpi" "$z_items" "$z_face" "$z_plan" "$z_wlan"
-        (cd "$SCRIPT_DIR/widget"        && zip -rq "$z_widget" .)
-        (cd "$SCRIPT_DIR/widget_health" && zip -rq "$z_health" .)
-        (cd "$SCRIPT_DIR/widget_table"  && zip -rq "$z_table" .)
-        (cd "$SCRIPT_DIR/widget_kpi"    && zip -rq "$z_kpi" .)
-        (cd "$SCRIPT_DIR/widget_items"  && zip -rq "$z_items" .)
-        (cd "$SCRIPT_DIR/widget_faceplate" && zip -rq "$z_face" .)
-        (cd "$SCRIPT_DIR/widget_plan"   && zip -rq "$z_plan" .)
-        (cd "$SCRIPT_DIR/widget_wlan"   && zip -rq "$z_wlan" .)
+        rm -f "$z_widget" "$z_health" "$z_table" "$z_kpi" "$z_items" "$z_face" "$z_plan" "$z_wlan" "$z_neigh" "$z_ins"
+        (cd "$SCRIPT_DIR/widgets/widget"        && zip -rq "$z_widget" .)
+        (cd "$SCRIPT_DIR/widgets/widget_health" && zip -rq "$z_health" .)
+        (cd "$SCRIPT_DIR/widgets/widget_table"  && zip -rq "$z_table" .)
+        (cd "$SCRIPT_DIR/widgets/widget_kpi"    && zip -rq "$z_kpi" .)
+        (cd "$SCRIPT_DIR/widgets/widget_items"  && zip -rq "$z_items" .)
+        (cd "$SCRIPT_DIR/widgets/widget_faceplate" && zip -rq "$z_face" .)
+        (cd "$SCRIPT_DIR/widgets/widget_plan"   && zip -rq "$z_plan" .)
+        (cd "$SCRIPT_DIR/widgets/widget_wlan"   && zip -rq "$z_wlan" .)
+        (cd "$SCRIPT_DIR/widgets/widget_neighbours" && zip -rq "$z_neigh" .)
+        (cd "$SCRIPT_DIR/widgets/widget_insights"   && zip -rq "$z_ins" .)
         echo "  → $z_widget ($(du -h "$z_widget" | cut -f1))"
         echo "  → $z_health ($(du -h "$z_health" | cut -f1))"
         echo "  → $z_table ($(du -h "$z_table" | cut -f1))"
@@ -164,6 +166,8 @@ build_release_zips() {
         echo "  → $z_face ($(du -h "$z_face" | cut -f1))"
         echo "  → $z_plan ($(du -h "$z_plan" | cut -f1))"
         echo "  → $z_wlan ($(du -h "$z_wlan" | cut -f1))"
+        echo "  → $z_neigh ($(du -h "$z_neigh" | cut -f1))"
+        echo "  → $z_ins ($(du -h "$z_ins" | cut -f1))"
     fi
 }
 
@@ -208,6 +212,8 @@ readonly TMP_ITEMS="$LOCAL_TMP/network_topology_items_widget.zip"
 readonly TMP_FACE="$LOCAL_TMP/network_topology_faceplate_widget.zip"
 readonly TMP_PLAN="$LOCAL_TMP/network_topology_plan_widget.zip"
 readonly TMP_WLAN="$LOCAL_TMP/network_topology_wlan_widget.zip"
+readonly TMP_NEIGH="$LOCAL_TMP/network_topology_neighbours_widget.zip"
+readonly TMP_INS="$LOCAL_TMP/network_topology_insights_widget.zip"
 # Remote-Pfade stehen erst fest, wenn die SSH-Verbindung steht (s.u.).
 REMOTE_DIR=""
 
@@ -286,6 +292,8 @@ readonly REMOTE_ITEMS="$REMOTE_DIR/network_topology_items_widget.zip"
 readonly REMOTE_FACE="$REMOTE_DIR/network_topology_faceplate_widget.zip"
 readonly REMOTE_PLAN="$REMOTE_DIR/network_topology_plan_widget.zip"
 readonly REMOTE_WLAN="$REMOTE_DIR/network_topology_wlan_widget.zip"
+readonly REMOTE_NEIGH="$REMOTE_DIR/network_topology_neighbours_widget.zip"
+readonly REMOTE_INS="$REMOTE_DIR/network_topology_insights_widget.zip"
 
 # ── Remote-Umgebung autodetecten ───────────────────────────────────────────
 echo "→ Autodetect PHP-FPM-Service + Zabbix-UI-Pfad auf $SERVER"
@@ -378,6 +386,8 @@ if [[ "$MODE" == "widgets" || "$MODE" == "all" ]]; then
     scp -q "${SSH_OPTS[@]}" -- "$TMP_FACE"   "$SERVER:$REMOTE_FACE"
     scp -q "${SSH_OPTS[@]}" -- "$TMP_PLAN"   "$SERVER:$REMOTE_PLAN"
     scp -q "${SSH_OPTS[@]}" -- "$TMP_WLAN"   "$SERVER:$REMOTE_WLAN"
+    scp -q "${SSH_OPTS[@]}" -- "$TMP_NEIGH"  "$SERVER:$REMOTE_NEIGH"
+    scp -q "${SSH_OPTS[@]}" -- "$TMP_INS"    "$SERVER:$REMOTE_INS"
 fi
 
 # ── Installieren auf dem Server ────────────────────────────────────────────
@@ -401,6 +411,8 @@ R_ITEMS="$REMOTE_ITEMS"
 R_FACE="$REMOTE_FACE"
 R_PLAN="$REMOTE_PLAN"
 R_WLAN="$REMOTE_WLAN"
+R_NEIGH="$REMOTE_NEIGH"
+R_INS="$REMOTE_INS"
 cd "$REMOTE_MODULES"
 
 # SELinux-Kontext wiederherstellen (RHEL/Rocky/Alma, Fedora).
@@ -470,7 +482,9 @@ sudo unzip -q "$R_ITEMS"  -d "$STAGE_W/network_topology_items_widget"
 sudo unzip -q "$R_FACE"   -d "$STAGE_W/network_topology_faceplate_widget"
 sudo unzip -q "$R_PLAN"   -d "$STAGE_W/network_topology_plan_widget"
 sudo unzip -q "$R_WLAN"   -d "$STAGE_W/network_topology_wlan_widget"
-NT_WIDGETS=(network_topology_widget network_topology_health_widget network_topology_table_widget network_topology_kpi_widget network_topology_items_widget network_topology_faceplate_widget network_topology_plan_widget network_topology_wlan_widget)
+sudo unzip -q "$R_NEIGH"  -d "$STAGE_W/network_topology_neighbours_widget"
+sudo unzip -q "$R_INS"    -d "$STAGE_W/network_topology_insights_widget"
+NT_WIDGETS=(network_topology_widget network_topology_health_widget network_topology_table_widget network_topology_kpi_widget network_topology_items_widget network_topology_faceplate_widget network_topology_plan_widget network_topology_wlan_widget network_topology_neighbours_widget network_topology_insights_widget)
 # Alte Widgets beiseitelegen (mv, kein rm), dann die neuen einsetzen. Scheitert
 # ein mv, werden ALLE auf die vorige Version zurueckgerollt — nie bleibt eine
 # halb getauschte Widget-Reihe stehen (Security-Review).
@@ -496,8 +510,8 @@ else
     exit 1
 fi
 sudo rm -rf "$STAGE_W"
-sudo chown -R root:root network_topology_widget network_topology_health_widget network_topology_table_widget network_topology_kpi_widget network_topology_items_widget network_topology_faceplate_widget network_topology_plan_widget network_topology_wlan_widget
-nt_restorecon network_topology_widget network_topology_health_widget network_topology_table_widget network_topology_kpi_widget network_topology_items_widget network_topology_faceplate_widget network_topology_plan_widget network_topology_wlan_widget
+sudo chown -R root:root network_topology_widget network_topology_health_widget network_topology_table_widget network_topology_kpi_widget network_topology_items_widget network_topology_faceplate_widget network_topology_plan_widget network_topology_wlan_widget network_topology_neighbours_widget network_topology_insights_widget
+nt_restorecon network_topology_widget network_topology_health_widget network_topology_table_widget network_topology_kpi_widget network_topology_items_widget network_topology_faceplate_widget network_topology_plan_widget network_topology_wlan_widget network_topology_neighbours_widget network_topology_insights_widget
 # Migration 4.x -> 5.0: siehe oben, gilt genauso fuer die drei Widgets.
 for legacy in network_topology_v6_widget network_topology_v6_health_widget network_topology_v6_table_widget; do
     if [ -d "$legacy" ]; then
@@ -528,6 +542,8 @@ Naechste Schritte in der Zabbix-UI:
        Network Topology for Zabbix — Faceplate Widget  NT Faceplate
        Network Topology for Zabbix — Plan Widget        NT Plan
        Network Topology for Zabbix — WLAN Widget        NT WLAN
+       Network Topology for Zabbix — Neighbours Widget  NT Neighbours
+       Network Topology for Zabbix — Insights Widget    NT Insights
   3. Aufruf via Monitoring → Network Topology for Zabbix
 
 Kam der Server von 4.x, hat dieses Skript die alten network_topology_v6*-

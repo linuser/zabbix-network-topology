@@ -43,8 +43,11 @@ and link **“NT Spanning-Tree by SNMP”** to your managed switches. All items 
 
 | What | Key | Source OID | Feeds |
 |---|---|---|---|
-| STP port-state table (walk) | `nt.stp.walk` | `dot1dStpPortState` + `dot1dBasePortIfIndex` + `dot1dStpPortDesignatedBridge/-Port` + `dot1dBaseBridgeAddress` | per-port STP state → ring *safe/blocked*, **and the forwarding partner of a self-loop on the faceplate** |
+| STP port-state table (walk) | `nt.stp.walk` | `dot1dStpPortState` + `dot1dBasePortIfIndex` + `dot1dStpPortDesignatedBridge/-Port` + `dot1dBaseBridgeAddress` + `dot1dStpDesignatedRoot` + `dot1dStpRootCost` | per-port STP state → ring *safe/blocked*, **the forwarding partner of a self-loop on the faceplate**, and the **root bridge** |
 | STP topology changes/s | `nt.stp.topchanges` | `dot1dStpTopChanges` (1.3.6.1.2.1.17.2.4.0), change/s | ring *churn* (stage 3a) |
+| STP root bridge-id | `nt.stp.root` | `dot1dStpDesignatedRoot` (1.3.6.1.2.1.17.2.5.0) | root-bridge marker + detail panel |
+| STP own bridge address | `nt.stp.self` | `dot1dBaseBridgeAddress` (1.3.6.1.2.1.17.1.1.0) | compared with the root-id to tell whether *this* switch is the root |
+| STP path cost to root | `nt.stp.rootcost` | `dot1dStpRootCost` (1.3.6.1.2.1.17.2.6.0) | distance to the root in the detail panel |
 | Broadcast in-packets table (walk) | `nt.bcast.walk` | `ifHCInBroadcastPkts` | per-port rate → ring *storm* (stage 3b) |
 | MAC flapping (last interval) | `nt.mac.flap` | **trapper** — fed by the cron below | ring *flap* (stage 3c) |
 
@@ -54,8 +57,26 @@ The walks drive two discovery rules that create the per-port items
 > **Upgrading from an earlier version? Re-import the template.** Since 5.5.57 the
 > `nt.stp.walk` item walks three more OIDs (designated bridge/port + the base
 > bridge address) and keeps a short history, so the faceplate can name the *other*
-> end of a self-loop. *Data collection → Templates → Import* the YAML with
-> “Update existing” for items; the new columns appear on the next poll.
+> end of a self-loop. Since 5.6.15 it also walks `dot1dStpDesignatedRoot` and
+> `dot1dStpRootCost`, feeding three small items (`nt.stp.root`, `nt.stp.self`,
+> `nt.stp.rootcost`) that mark the **root bridge**. *Data collection → Templates →
+> Import* the YAML with “Update existing” for items; the new columns and items
+> appear on the next poll.
+
+### The root bridge
+
+With the root items in place, the module marks the switch that is the STP **root
+bridge** — a purple crown on its node, and a *STP root* chip in its detail panel
+(with the bridge priority). Every other switch shows where the root is (its MAC
+and the path cost from there) on hover. This is the first question in any STP
+layout: does the root sit on the core, where it belongs, or did an access switch
+with a lower priority — the classic “someone plugged in an old switch set to
+priority 0” — pull it over.
+
+> **CIST / VLAN 1 only.** The plain BRIDGE-MIB reports the root of the common
+> instance (CIST) on an MSTP switch, or VLAN 1 on a PVST switch. The per-MSTI or
+> per-VLAN root needs the extended MIBs (often a VLAN-context community) and is a
+> separate step — see the note at the top of the template description.
 
 **Macros** (sensible defaults, override per host if needed):
 

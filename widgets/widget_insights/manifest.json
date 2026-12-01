@@ -1,0 +1,24 @@
+{
+    "manifest_version": 2.0,
+    "id": "network_topology_insights_widget",
+    "type": "widget",
+    "name": "Network Topology for Zabbix — Insights Widget",
+    "namespace": "NetworkTopologyInsightsWidget",
+    "version": "1.0.0",
+    "author": "PlaNet Fox | Alexander Fox",
+    "description": "Dashboard widget: a tile that reports on the map instead of drawing it — headline counts (hosts, offline, problems, ghosts), the anomalies worth knowing (STP unstable, broadcast storm, MAC flapping, LLDP gaps, self-loops) and the busiest links, for the selected host groups. Current state only, read from the same data as the map (network.topology.data); no history. Requires the main module (network_topology).",
+    "actions": {
+        "widget.network.topology.insights.view": {
+            "class": "WidgetView"
+        }
+    },
+    "widget": {
+        "js_class": "WidgetNetworkTopologyInsights"
+    },
+    "assets": {
+        "js": [
+            "widget.class.js"
+        ],
+        "css": []
+    }
+}

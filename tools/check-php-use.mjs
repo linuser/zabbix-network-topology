@@ -44,10 +44,21 @@ const ROOT = resolve(dirname(fileURLToPath(import.meta.url)), '..');
 // im Wurzelverzeichnis und fehlte ebenso. Aufgefallen in einer Review; ein
 // Probelauf mit bloss ergaenzten Verzeichnisnamen war gruen und haette die
 // Unterverzeichnisse trotzdem nicht gesehen.
-const WURZELN = ['actions', 'topology', 'views',
-    ...readdirSync(ROOT, { withFileTypes: true })
-        .filter((e) => e.isDirectory() && /^widget/.test(e.name))
-        .map((e) => e.name)];
+// Die Widget-Pakete liegen seit der Ordner-Konsolidierung unter widgets/.
+// readdirSync auf ROOT fand sie vorher als widget*; jetzt liegt jedes als
+// widgets/widget*/ eine Ebene tiefer — daher aus widgets/ lesen und den Pfad
+// mitfuehren. Fehlt der Ordner (Alt-Checkout), ist das kein Grund zu fehlen:
+// dann gibt es eben keine Widget-Wurzeln.
+const WIDGETS_DIR = join(ROOT, 'widgets');
+const widgetRoots = (() => {
+    try {
+        return readdirSync(WIDGETS_DIR, { withFileTypes: true })
+            .filter((e) => e.isDirectory() && /^widget/.test(e.name))
+            .map((e) => `widgets/${e.name}`);
+    }
+    catch { return []; }
+})();
+const WURZELN = ['actions', 'topology', 'views', ...widgetRoots];
 const EINZELDATEIEN = ['Module.php'];
 
 let failures = 0;

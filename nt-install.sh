@@ -211,7 +211,8 @@ cmd_check() {
     for w in network_topology_widget network_topology_health_widget \
              network_topology_table_widget network_topology_kpi_widget \
              network_topology_items_widget network_topology_faceplate_widget \
-             network_topology_plan_widget network_topology_wlan_widget; do
+             network_topology_plan_widget network_topology_wlan_widget \
+             network_topology_neighbours_widget network_topology_insights_widget; do
         wdir="$UI/modules/$w"
         [[ -d "$wdir" ]] || continue
         found_w=1

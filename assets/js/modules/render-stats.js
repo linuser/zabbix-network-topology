@@ -473,7 +473,10 @@ export function renderStats(wrap, nodes) {
             if (!fa && !fb) return;
             function dir(key) {
                 const A = fa && fa[key], B = fb && fb[key];
-                if (A && B) return { now: (A.now + B.now) / 2, slope: (A.slope + B.slope) / 2 };
+                // Beide Enden gemittelt: R^2 konservativ als Minimum — eine
+                // Projektion ist nur so sicher wie ihr unsicherstes Ende.
+                if (A && B) return { now: (A.now + B.now) / 2, slope: (A.slope + B.slope) / 2,
+                    r2: Math.min(A.r2 == null ? 0 : A.r2, B.r2 == null ? 0 : B.r2) };
                 return A || B || null;
             }
             const din = dir('in'), dout = dir('out');
@@ -490,10 +493,23 @@ export function renderStats(wrap, nodes) {
             });
             const domSlope = (etaSlope !== null) ? etaSlope
                 : Math.max(din ? din.slope : -Infinity, dout ? dout.slope : -Infinity);
+            // 1-Jahr projizierte Auslastung: je Richtung bps ein Jahr voraus
+            // (gegen Null geclampt), die hoechste gewinnt, mit dem R^2 EBEN
+            // dieser Richtung — dieselbe Idee wie der Resource-Forecast, nur
+            // dass hier zwei Richtungen um das Maximum konkurrieren.
+            const YEAR_S = 365 * 86400;
+            let proj1 = null, proj1r2 = 0;
+            [din, dout].forEach(function(dd) {
+                if (!dd) return;
+                const pv = Math.max(0, dd.now + dd.slope * YEAR_S);
+                if (proj1 === null || pv > proj1) { proj1 = pv; proj1r2 = (dd.r2 == null ? 0 : dd.r2); }
+            });
             rows.push({
                 label:  (labelOf[l.a] || l.a) + ' ↔ ' + (labelOf[l.b] || l.b),
                 cap:    l.cap,
                 util:   nowMax / l.cap * 100,
+                util1yr: (proj1 !== null) ? proj1 / l.cap * 100 : null,
+                util1yrR2: proj1r2,
                 weekPP: isFinite(domSlope) ? domSlope * 604800 / l.cap * 100 : 0,
                 eta:    eta,
             });
@@ -514,13 +530,14 @@ export function renderStats(wrap, nodes) {
         const shown = rows.slice(0, 20);
         fcSlot.innerHTML = buildTopTable(shown, theme,
             [esc(t('fc.col.link')), esc(t('fc.col.cap')), esc(t('fc.col.util')),
-             esc(t('fc.col.trend')), esc(t('fc.col.eta'))],
+             esc(t('fc.col.util_1yr')), esc(t('fc.col.trend')), esc(t('fc.col.eta'))],
             function(r) {
                 return [
                     esc(r.label),
                     { text: esc(fmt(r.cap)), style: 'font-family:monospace;white-space:nowrap' },
                     { text: '<b style="color:' + _utilColor(r.util) + '">' + r.util.toFixed(1) + '%</b>',
                       style: 'text-align:right;font-family:monospace' },
+                    _capProj1yr(r.util1yr, r.util1yrR2),
                     { text: (r.weekPP >= 0 ? '+' : '') + r.weekPP.toFixed(2) + ' pp',
                       style: 'text-align:right;font-family:monospace;color:'
                           + (r.weekPP > 0.5 ? '#f97316' : theme.sub) },
@@ -540,6 +557,24 @@ export function renderStats(wrap, nodes) {
         if (u < 70) return '#f59e0b';
         if (u < 85) return '#f97316';
         return '#dc2626';
+    }
+
+    // 1-Jahr projizierte Auslastung, R^2-gedimmt — dieselbe Konfidenzstufung
+    // wie proj1yr() im Resource-Forecast: R^2 >= 0.6 voll, >= 0.3 grau, darunter
+    // gedimmt + "~" (ein verrauschter Trend macht die Jahresprojektion zum
+    // Raten). "+" = laeuft ueber 100 % (der Link saettigt binnen Jahr).
+    function _capProj1yr(util, r2) {
+        if (util === null) {
+            return { text: '<span style="color:' + theme.subSoft + '">—</span>', style: 'text-align:right' };
+        }
+        const v = Math.max(0, Math.min(100, util));
+        const rr = (r2 == null) ? 0 : r2;
+        const noisy = rr < 0.3;
+        const color = rr >= 0.6 ? _utilColor(v) : (rr >= 0.3 ? theme.sub : theme.subSoft);
+        const txt = (noisy ? '~' : '') + v.toFixed(1) + '%' + (util > 100 ? '+' : '');
+        return { text: '<span title="' + esc(t('fc.proj.tip', { r2: rr.toFixed(2), days: _fcDays }))
+                     + '" style="color:' + color + '">' + txt + '</span>',
+                 style: 'text-align:right;font-family:monospace' };
     }
 
     function _etaCell(eta) {

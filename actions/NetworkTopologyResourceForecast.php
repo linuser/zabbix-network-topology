@@ -6,6 +6,7 @@ declare(strict_types = 1);
 namespace Modules\NetworkTopology\Actions;
 
 use API;
+use Modules\NetworkTopology\Topology\TrendRegression;
 
 /**
  * NetworkTopologyResourceForecast
@@ -260,35 +261,24 @@ class NetworkTopologyResourceForecast extends NetworkTopologyController {
     }
 
     /**
-     * Kleinste-Quadrate-Gerade durch (clock, %). slope in %/Sekunde,
-     * now = Geradenwert bei $now (geclampt 0..100, es ist ein Prozentsatz).
+     * Kleinste-Quadrate-Gerade durch (clock, %), plus R^2. slope in %/Sekunde,
+     * now = Geradenwert bei $now (geclampt 0..100, es ist ein Prozentsatz),
+     * r2 = Guete des Fits — ein verrauschter Trend (typisch CPU) macht die
+     * Jahresprojektion zum Raten, das Frontend dimmt sie dann. Die Mathematik
+     * liegt seit 5.6.16 in der reinen, getesteten TrendRegression; hier bleibt
+     * nur das prozentuale Clampen.
      */
     private function regress(array $points, int $now): ?array {
-        $n = count($points);
-        if ($n < self::MIN_POINTS) return null;
-        ksort($points);
-        $t0 = array_key_first($points);
-        $sx = $sy = $sxx = $sxy = $syy = 0.0;
-        foreach ($points as $clk => $v) {
-            $x = (float) ($clk - $t0);
-            $sx  += $x; $sy += $v; $sxx += $x * $x; $sxy += $x * $v; $syy += $v * $v;
+        $fit = TrendRegression::fit($points, self::MIN_POINTS);
+        if ($fit === null) {
+            return null;
         }
-        $den = $n * $sxx - $sx * $sx;
-        if ($den == 0.0) return null;
-        $slope = ($n * $sxy - $sx * $sy) / $den;
-        $icept = ($sy - $slope * $sx) / $n;
-        // Bestimmtheitsmass R^2 der Geraden: 1 = die Punkte liegen sauber auf
-        // einer Geraden, ~0 = Rauschen. Ein verrauschter Trend (typisch CPU)
-        // macht eine Jahresprojektion zum Raten — das Frontend dimmt sie dann.
-        $ssTot = $syy - $sy * $sy / $n;
-        $ssRes = $syy - $icept * $sy - $slope * $sxy;
-        $r2 = $ssTot > 1e-9 ? max(0.0, min(1.0, 1.0 - $ssRes / $ssTot)) : 1.0;
-        $nowVal = $icept + $slope * ($now - $t0);
+        $nowVal = $fit['intercept'] + $fit['slope'] * ($now - $fit['t0']);
         return [
-            'slope' => $slope,
+            'slope' => $fit['slope'],
             'now'   => max(0.0, min(100.0, $nowVal)),
-            'n'     => $n,
-            'r2'    => round($r2, 3),
+            'n'     => $fit['n'],
+            'r2'    => $fit['r2'],
         ];
     }
 
