@@ -2,6 +2,24 @@
 
 Changes since the first public release. Versioning: MAJOR.MINOR.PATCH.
 
+## v5.6.21 — 2026-12-02
+
+### Fixed
+
+- **Topology dashboard widget no longer reshuffles on every refresh.** The tile
+  re-ran a non-deterministic force layout (cola/cose) on each refresh, so the
+  nodes jumped to new positions every time — and it can't read the positions you
+  arrange on the main Network Topology page (a widget has no view controller).
+  The widget now caches node positions by id: it lays out once, then reuses those
+  positions as a `preset` on later refreshes, so the map stays put. A removed host
+  drops from the cache; a genuinely new host is placed by one force run with the
+  already-cached nodes **locked**, so it settles around the existing graph instead
+  of reshuffling it. Hidden offline hosts keep their cached position (the cache is
+  merged, not rebuilt from the visible set), so a host recovering from offline
+  doesn't trigger a reshuffle. Dragging a node, and panning/zooming the tile, are
+  remembered too, so hand-placement and the current view survive refreshes.
+  Reported by email (Aruba 2530/2930F dashboard).
+
 ## v5.6.20 — 2026-11-25
 
 ### Changed

@@ -614,12 +614,20 @@ class WidgetNetworkTopology extends CWidget {
         var nodes = this._visibleNodes || this._nodes;
         nodes.forEach(function (n) {
             nodeMap[String(n.id)] = n;
-            elements.push({ data: {
+            var el = { data: {
                 id:           String(n.id),
                 label:        n.label || n.host,
                 bgImage:      self._makeSvgNode(n),
                 _unavailable: !!n.unavailable
-            }});
+            }};
+            // Position aus einem frueheren Lauf wiederverwenden: sonst wuerfelt
+            // JEDER Dashboard-Refresh die Karte neu, weil der Nachlauf unten ein
+            // nicht-deterministisches Kraefte-Layout (cola/cose) faehrt. Mit der
+            // gecachten Position + 'preset' (siehe _layoutOpts) bleiben die
+            // Knoten stehen. Gemeldet per Mail (Aruba-2530/2930F-Dashboard).
+            var cp = self._posCache && self._posCache[String(n.id)];
+            if (cp) { el.position = { x: cp.x, y: cp.y }; }
+            elements.push(el);
         });
         this._nodeMap = nodeMap;
 
@@ -748,6 +756,18 @@ class WidgetNetworkTopology extends CWidget {
         this._setupTooltip(canvas);
         this._hasCola = hasCola;
 
+        // Zieht der Nutzer einen Knoten, die neue Position sofort in den Cache
+        // schreiben — sonst saehe der naechste Refresh nur den letzten
+        // Auto-Layout-Stand und die Handplatzierung schnappte zurueck.
+        this._cy.on('dragfree', 'node', function () { self._snapshotPositions(); });
+        // Pan/Zoom des Nutzers ebenfalls merken, damit der naechste Refresh die
+        // Ansicht haelt statt per fit() zurueckzuspringen. Feuert auch bei
+        // programmatischem fit/zoom/pan — dann wird derselbe Wert gesichert,
+        // was unschaedlich ist.
+        this._cy.on('pan zoom', function () {
+            self._viewCache = { pan: self._cy.pan(), zoom: self._cy.zoom() };
+        });
+
         // Layout-Nachlauf, sobald der Container echte Groesse hat.
         //
         // Im Dashboard ist die Widget-Flaeche beim Init haeufig noch 0px gross.
@@ -789,6 +809,7 @@ class WidgetNetworkTopology extends CWidget {
 
         var fertig = function () {
             done = true;
+            try { if (cy) cy.nodes().unlock(); } catch (e) {}
             if (self._ro) {
                 try { self._ro.disconnect(); } catch (e) {}
                 self._ro = null;
@@ -805,11 +826,25 @@ class WidgetNetworkTopology extends CWidget {
             versuche++;
             laeuft = true;
             cy.resize();
+            cy.nodes().unlock();                   // sauberer Ausgangszustand
+            var preset = self._allCached();
+            if (!preset) { self._lockCached(); }   // neue Knoten platzieren, alte fixieren
             var l = cy.layout(self._layoutOpts());
             l.one('layoutstop', function () {
                 laeuft = false;
-                cy.fit(cy.nodes(), 16);
-                if (!entartet()) { fertig(); return; }
+                cy.nodes().unlock();
+                // Positionen stabil (alle gecacht) -> die gemerkte Handansicht
+                // (Pan/Zoom) wiederherstellen statt neu zu fitten; nur ein
+                // echtes (Kraefte-)Layout reframed per fit.
+                if (self._viewCache && preset) {
+                    cy.zoom(self._viewCache.zoom);
+                    cy.pan(self._viewCache.pan);
+                } else {
+                    cy.fit(cy.nodes(), 16);
+                }
+                // Ergebnis je Knoten-ID merken, damit der naechste Refresh es
+                // als preset wiederverwenden kann statt neu zu rechnen.
+                if (!entartet()) { self._snapshotPositions(); fertig(); return; }
                 setTimeout(relayout, 250 * versuche);
             });
             l.run();
@@ -831,10 +866,67 @@ class WidgetNetworkTopology extends CWidget {
     // Layout-Optionen fuer den Nachlauf — ohne Animation, damit das Ergebnis
     // sofort steht (der Init-Lauf animiert, der Nachlauf soll nur korrigieren).
     _layoutOpts() {
+        // Haben ALLE sichtbaren Knoten eine gecachte Position (Refresh bei
+        // unveraendertem Hostsatz), haelt 'preset' sie fest, statt das
+        // nicht-deterministische Kraefte-Layout neu zu wuerfeln — genau das
+        // liess die Kachel bei jedem Refresh springen. Nur wenn ein Knoten neu
+        // ist (erster Render ODER ein neuer Host), laeuft cola/cose; die schon
+        // gecachten Knoten werden dabei fixiert (_lockCached im Nachlauf), sodass
+        // der neue Knoten um den bestehenden Graphen platziert wird, ohne die
+        // Hand-Anordnung zu zerstoeren. Danach cacht _snapshotPositions() alles.
+        if (this._allCached()) {
+            return { name: 'preset', padding: 16 };
+        }
         return this._hasCola
             ? { name: 'cola', animate: false, padding: 16, nodeSpacing: 10,
                 edgeLength: 100, handleDisconnected: true }
             : { name: 'cose', animate: false, padding: 16, nodeRepulsion: 5000 };
+    }
+
+    // Trifft der Positions-Cache JEDEN aktuell sichtbaren Knoten? Nur dann darf
+    // _layoutOpts preset fahren. Ein leerer Satz zaehlt NICHT als gecacht (sonst
+    // liefe nie ein echtes Layout).
+    _allCached() {
+        var cache = this._posCache;
+        if (!cache) { return false; }
+        var nodes = this._visibleNodes || this._nodes || [];
+        if (!nodes.length) { return false; }
+        for (var i = 0; i < nodes.length; i++) {
+            if (!cache[String(nodes[i].id)]) { return false; }
+        }
+        return true;
+    }
+
+    // Die aktuellen Knoten-Positionen je ID festhalten. GEMERGED, nicht neu
+    // aufgebaut: ein mit hide_offline ausgeblendeter Host steht nicht in
+    // cy.nodes(), seine Position soll aber erhalten bleiben — sonst wuerfelt
+    // sein Wiederauftauchen die Karte neu. Nur WIRKLICH verschwundene Hosts
+    // (nicht mehr im vollen Knotensatz _nodes) werden als Leichen entfernt,
+    // damit _allCached() nicht an ihnen haengenbleibt.
+    _snapshotPositions() {
+        if (!this._cy) { return; }
+        var cache = this._posCache || {};
+        this._cy.nodes().forEach(function (n) {
+            var p = n.position();
+            cache[n.id()] = { x: p.x, y: p.y };
+        });
+        var alive = {};
+        (this._nodes || []).forEach(function (n) { alive[String(n.id)] = true; });
+        Object.keys(cache).forEach(function (id) { if (!alive[id]) { delete cache[id]; } });
+        this._posCache = cache;
+        // Handansicht (Pan/Zoom) mitmerken, damit ein Refresh sie nicht per
+        // fit() zuruecksetzt (siehe Nachlauf unten).
+        this._viewCache = { pan: this._cy.pan(), zoom: this._cy.zoom() };
+    }
+
+    // Gecachte (= schon platzierte) Knoten fixieren, bevor ein Kraefte-Layout
+    // laeuft: so platziert cola/cose nur die NEUEN Knoten um den bestehenden
+    // Graphen herum, statt alles — auch die Hand-Anordnung — neu zu wuerfeln.
+    _lockCached() {
+        var cache = this._posCache || {};
+        this._cy.nodes().forEach(function (n) {
+            if (cache[n.id()]) { n.lock(); }
+        });
     }
 
     _setupTooltip(canvas) {
