@@ -145,6 +145,10 @@ final class MetricExtractor {
         // VLAN-Mitgliedschaft je Host (hid => {vlans, byIfIndex, access}), aus
         // dem nt.vlan.walk-Text (NT VLAN by SNMP). Fuer Knoten + Kanten (3.5b).
         $host_vlan = [];
+        // Switch-Stack je Host (hid => {members, failed|null}), aus dem
+        // nt.stack.walk-Text (NT Switch Stack by SNMP) via EntityStackParser.
+        // null/fehlend, wo der Host kein Stack ist — dann kein Badge.
+        $host_stack = [];
         // #31: lokale LLDP-Port-Tabelle je Host (hid => [localPort => {id,subtype,
         // desc}]), aus dem nt.lldp.locports-Walk (NT LLDP Local Ports by SNMP).
         // LldpEdgeBuilder loest damit den echten ifIndex auf, wo
@@ -162,6 +166,19 @@ final class MetricExtractor {
             if ($key === 'nt.vlan.walk') {
                 if ((string) $val !== '') {
                     $host_vlan[$hid] = VlanParser::vlansForHost((string) $val);
+                }
+                continue;
+            }
+
+            // Switch-Stack: EIN ENTITY-MIB-Walk, vom EntityStackParser in
+            // {members, failed} zerlegt (null, wenn kein Stack). Exakter Key,
+            // kein Substring; danach ist fuer dieses Item nichts weiter zu tun.
+            if ($key === 'nt.stack.walk') {
+                if ((string) $val !== '') {
+                    $stack = EntityStackParser::parse((string) $val);
+                    if ($stack !== null) {
+                        $host_stack[$hid] = $stack;
+                    }
                 }
                 continue;
             }
@@ -1057,6 +1074,8 @@ final class MetricExtractor {
             'wlan_satisfaction' => $wlan_sat,
             // VLAN-Mitgliedschaft je Host (hid => {vlans, byIfIndex, access}).
             'vlan'              => $host_vlan,
+            // Switch-Stack je Host (hid => {members, failed|null}); nur Stacks.
+            'stack'             => $host_stack,
             // #31: lokale LLDP-Port-Tabelle je Host (hid => [localPort => {id,
             // subtype, desc}]) fuer die ifIndex-Aufloesung in LldpEdgeBuilder.
             'lldp_local'        => $lldp_local,

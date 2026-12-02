@@ -32,6 +32,7 @@
 
 import { saveSnapshot, loadSnapshot, clearSnapshot, formatSnapshotAge } from './diff-mode.js';
 import { t } from './i18n.js';
+import { nticon } from './nt-icons.js';
 import { seiteIstDunkel, resetAdaptiveTheme, paintAdaptive } from './utils.js';
 
 // Zabbix links its theme as assets/styles/<theme>.css — dark-theme and
@@ -127,10 +128,17 @@ export function setActiveTabGetter(fn) { _getActiveTab = fn; }
 export function setMgmtRerenderCallback(fn) { _onMgmtRerender = fn; }
 
 
+// Welcher Tab zuletzt in Sicht gescrollt wurde — ensureBaseToolbar laeuft aus
+// vielen Pfaden (Render, Snapshot-Klick, …), der aktive Tab soll aber NUR bei
+// echtem Wechsel in Sicht gerueckt werden, sonst ruckelt ein Scroll bei
+// unbeteiligten Aktionen.
+let _lastScrolledTab = null;
+
 export function ensureBaseToolbar(wrap) {
     const bar = document.querySelector('.nt-topbar__actions');
     if (!bar) return;
     const activeTab = _getActiveTab();
+    const tabChanged = activeTab !== _lastScrolledTab;
 
     // Tab-Wrap (einmal anlegen). Welche Tabs jemand sehen darf, entscheidet
     // TAB_DEFS oben — dieselbe Quelle, aus der allowedTabs() die URL-Pruefung
@@ -145,13 +153,24 @@ export function ensureBaseToolbar(wrap) {
     if (!document.getElementById('nt-tab-wrap')) {
         const tw = document.createElement('div');
         tw.id = 'nt-tab-wrap';
-        tw.style.cssText = 'display:flex;gap:2px;margin-right:8px;padding-right:8px;'
-                         + 'border-right:1px solid var(--nt-line,#e2e8f0);flex-shrink:0';
+        // Zehn+ Tabs: die Leiste darf NICHT umbrechen (sonst rutscht die halbe
+        // Toolbar in eine zweite Zeile). Stattdessen scrollt die Tab-Zone bei
+        // Platzmangel horizontal (flex-shrink:1 + min-width:0 + overflow-x), die
+        // Menues rechts bleiben erreichbar. Der aktive Tab wird unten in Sicht
+        // gescrollt.
+        // margin-right:auto pinnt die Tab-Zone links und schiebt alles danach
+        // (Direktaktionen + Menues) nach rechts — robust gegen justify-content:
+        // flex-end + flex-wrap, sodass die Tabs auf KEINEM Tab nach rechts springen.
+        tw.style.cssText = 'display:flex;flex-wrap:nowrap;gap:2px;margin-right:auto;'
+                         + 'padding-right:8px;border-right:1px solid var(--nt-line,#e2e8f0);'
+                         + 'overflow-x:auto;overflow-y:hidden;min-width:0;flex-shrink:1;'
+                         + 'scrollbar-width:thin';
         TABS.forEach(function(item) {
             const b = document.createElement('button');
             b.id = item.id; b.textContent = item.lbl;
             b.className = 'btn-alt btn-small';
             b.style.margin = '0';
+            b.style.flexShrink = '0';   // Tab-Buttons behalten ihre Breite, Zone scrollt
             b.addEventListener('click', function() {
                 const d = window._ntLastData || {};
                 // Diag-Tab braucht keine Hosts-Daten (rein Stats)
@@ -169,6 +188,7 @@ export function ensureBaseToolbar(wrap) {
         b.id = 'nt-tab-diag'; b.textContent = t('tabs.diag');
         b.className = 'btn-alt btn-small';
         b.style.margin = '0';
+        b.style.flexShrink = '0';
         b.addEventListener('click', function() {
             const d = window._ntLastData || {};
             if (window.switchTab) window.switchTab('diag', wrap, d.nodes || [], d.edges || [], d.url || '');
@@ -180,10 +200,18 @@ export function ensureBaseToolbar(wrap) {
     TABS.forEach(function(item) {
         const b = document.getElementById(item.id);
         if (b) {
-            b.style.background = activeTab === item.tab ? '#3b82f6' : '';
-            b.style.color      = activeTab === item.tab ? '#fff'    : '';
+            const active = activeTab === item.tab;
+            b.style.background = active ? '#3b82f6' : '';
+            b.style.color      = active ? '#fff'    : '';
+            // Ist die Tab-Zone gescrollt, den aktiven Tab in Sicht holen — aber
+            // NUR bei echtem Tab-Wechsel (sonst scrollt ein Snapshot-Klick o.Ae.
+            // ungewollt). block:'nearest' vermeidet ein Scrollen der ganzen Seite.
+            if (active && tabChanged && b.scrollIntoView) {
+                try { b.scrollIntoView({ block: 'nearest', inline: 'nearest' }); } catch (e) {}
+            }
         }
     });
+    _lastScrolledTab = activeTab;
 
     // Snapshot/Diff-Buttons (einmal anlegen). Snapshot speichert den
     // aktuellen Stand in localStorage; sobald gesetzt zeigt die Tabelle (und
@@ -424,7 +452,11 @@ function _mkMenuShell(id, label) {
     btn.id = id;
     btn.className = 'btn-alt btn-small';
     btn.style.margin = '0';
-    btn.textContent = label + ' ▾';
+    // Label als Text + Tabler-Chevron als inline-SVG statt des Unicode-Pfeils ▾
+    // (crisp, folgt der Textfarbe). nticon() liefert statisches SVG aus der
+    // erzeugten Map — als no-unsanitized-Escape-Methode gewertet.
+    btn.textContent = label + ' ';
+    btn.insertAdjacentHTML('beforeend', nticon('chevron-down', 14));
     btn.dataset.ntMenuTrigger = '1';
     wrap.appendChild(btn);
     const pop = document.createElement('div');
@@ -468,13 +500,35 @@ function regroupToolbar() {
     const bar = document.querySelector('.nt-topbar__actions');
     if (!bar) return;
 
-    // Menu-Shells anlegen (idempotent). Reihenfolge im DOM: Anzeige, Layout, Tools.
+    // Menu-Shells anlegen (idempotent). Reihenfolge im DOM: Ebenen, Anzeige,
+    // Layout, Werkzeuge.
+    const mLayers = _mkMenuShell('nt-menu-layers', t('toolbar.menu.layers'));
     const mView   = _mkMenuShell('nt-menu-view',   t('toolbar.menu.view'));
     const mLayout = _mkMenuShell('nt-menu-layout', t('toolbar.menu.layout'));
     const mTools  = _mkMenuShell('nt-menu-tools',  t('toolbar.menu.tools'));
-    if (!mView.parentNode)   bar.appendChild(mView);
-    if (!mLayout.parentNode) bar.appendChild(mLayout);
-    if (!mTools.parentNode)  bar.appendChild(mTools);
+    // Reihenfolge der Menues erzwingen (appendChild verschiebt Vorhandene ans
+    // Ende). Die Zonentrennung macht NICHT ein Element hier, sondern ein
+    // margin-right:auto am Tab-Wrap (bei dessen Anlage gesetzt): der ist immer
+    // sichtbar und pinnt die Tabs links, egal ob die Leiste umbricht oder — bei
+    // vielen graph-only ausgeblendeten Items (Table/Mgmt/Geo) — freien Platz hat
+    // und per justify-content:flex-end sonst alles nach rechts packen wuerde.
+    [mLayers, mView, mLayout, mTools].forEach(function(m) { bar.appendChild(m); });
+
+    // Karten-Overlays gebuendelt in "Ebenen" (Layers) statt lose auf der Bar —
+    // sie sind alle "was wird ueber die Karte gelegt". _moveIntoMenu no-op't,
+    // wenn ein (bedingter) Toggle noch nicht existiert.
+    _moveIntoMenu('nt-btn-lldp',        'nt-menu-layers');
+    _moveIntoMenu('nt-vlan-wrap',       'nt-menu-layers');
+    _moveIntoMenu('nt-btn-rings',       'nt-menu-layers');
+    _moveIntoMenu('nt-btn-bundle',      'nt-menu-layers');
+    _moveIntoMenu('nt-btn-expected',    'nt-menu-layers');
+    _moveIntoMenu('nt-btn-linkquality', 'nt-menu-layers');
+    // GHOSTS NICHT in Layers: der Ghost-Filter wirkt auch auf die TABELLE
+    // (render-table liest loadGhostMode und blendet Geister-Zeilen ein/aus), und
+    // Layers ist graph-only (unten versteckt auf Table/Mgmt/Geo). Im tab-
+    // uebergreifenden View-Menue bleibt er ueberall erreichbar. (Die uebrigen
+    // Overlays sind reine Karten-Sachen und duerfen graph-only sein.)
+    _moveIntoMenu('nt-btn-ghosts',      'nt-menu-view');
 
     // Buttons in Menus einsortieren
     _moveIntoMenu('nt-btn-fullscreen', 'nt-menu-view');
@@ -489,6 +543,12 @@ function regroupToolbar() {
     _moveIntoMenu('nt-layout-wrap',    'nt-menu-layout');
     _moveIntoMenu('nt-btn-groupview',  'nt-menu-layout');
     _moveIntoMenu('nt-cluster-wrap',   'nt-menu-layout');
+    // Fold-Groups / Collapse-Leaves / Node-Size waren lose und wirken NUR auf die
+    // Karte — ins (graph-only) Layout-Menue. Nebeneffekt: auf Table/Mgmt/Geo
+    // verschwinden sie, wo sie ohnehin nichts taten.
+    _moveIntoMenu('nt-btn-groupfold',  'nt-menu-layout');
+    _moveIntoMenu('nt-btn-collapse',   'nt-menu-layout');
+    _moveIntoMenu('nt-btn-nodesize',   'nt-menu-layout');
 
     _moveIntoMenu('nt-btn-snap',       'nt-menu-tools');
     _moveIntoMenu('nt-btn-snap-clear', 'nt-menu-tools');
@@ -497,14 +557,24 @@ function regroupToolbar() {
     _moveIntoMenu('nt-btn-history',    'nt-menu-tools');
     _moveIntoMenu('nt-btn-rootcause',  'nt-menu-tools');
     _moveIntoMenu('nt-preset-wrap',    'nt-menu-tools');
+    // Export + Auto-Refresh sind tab-uebergreifend -> Tools (nicht graph-only,
+    // bleibt ueberall erreichbar). MAC-Suche, Zoom und Undo/Redo bleiben bewusst
+    // lose als primaere Schnellzugriffe.
+    _moveIntoMenu('nt-export-wrap',    'nt-menu-tools');
+    _moveIntoMenu('nt-btn-auto',       'nt-menu-tools');
 
-    // Layout-Menu wird in Mgmt/Tabelle/Geo komplett ausgeblendet (alle
-    // Inhalte sind Tech-spezifisch). Tools/Anzeige bleiben sichtbar weil
-    // sie auch tab-uebergreifende Items haben (Dark, Snapshot).
-    const layoutWrap = document.getElementById('nt-menu-layout-wrap');
-    if (layoutWrap && _GRAPH_ONLY_SELECTORS.indexOf('#nt-menu-layout-wrap') < 0) {
-        _GRAPH_ONLY_SELECTORS.push('#nt-menu-layout-wrap');
-        // Style refreshen damit der neue Selector greift
+    // Layout- UND Ebenen-Menu werden in Mgmt/Tabelle/Geo komplett ausgeblendet
+    // (alle Inhalte sind Tech-Karten-spezifisch). Tools/Anzeige bleiben sichtbar,
+    // weil sie auch tab-uebergreifende Items tragen (Dark, Snapshot).
+    let _graphHideAdded = false;
+    ['#nt-menu-layout-wrap', '#nt-menu-layers-wrap'].forEach(function(sel) {
+        if (document.querySelector(sel) && _GRAPH_ONLY_SELECTORS.indexOf(sel) < 0) {
+            _GRAPH_ONLY_SELECTORS.push(sel);
+            _graphHideAdded = true;
+        }
+    });
+    if (_graphHideAdded) {
+        // Style refreshen damit die neuen Selektoren greifen
         const oldStyle = document.getElementById('nt-graph-hide-style');
         if (oldStyle) oldStyle.remove();
         _ensureGraphHideStyle();

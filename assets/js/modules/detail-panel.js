@@ -29,7 +29,8 @@
 // querySelectorAll('button[data-act]') wieder eingesammelt — ein Umweg, den
 // es nur gab, weil die Knöpfe zwischendurch Text waren.
 
-import { el, fmt, fmtItemValue, hostEditUrl, isDark } from './utils.js';
+import { el, esc, fmt, fmtItemValue, hostEditUrl, isDark } from './utils.js';
+import { nticon } from './nt-icons.js';
 import { fetchJson } from './http.js';
 import { buildFaceplateSvg } from './faceplate-svg.js';
 import { SEV_COL, SEV_LBL, statusLabel, statusColor } from './severity.js';
@@ -42,30 +43,55 @@ import { t } from './i18n.js';
 // Die Strings hier müssen mit deviceType() in NetworkTopologyData.php
 // und mit $allowed_icons (Whitelist für nt:icon) konsistent sein.
 const TYPE_INFO = {
-    firewall:   { lbl: 'Firewall',     icon: '\u{1F525}', col: '#dc2626' },  // 🔥
-    router:     { lbl: 'Router',       icon: '\u{1F4E1}', col: '#7c3aed' },  // 📡
-    switch:     { lbl: 'Switch',       icon: '\u{1F500}', col: '#2563eb' },  // 🔀
-    wireless:   { lbl: 'Wireless AP',  icon: '\u{1F4F6}', col: '#0891b2' },  // 📶
-    server:     { lbl: 'Server',       icon: '\u{1F5A5}',  col: '#475569' },  // 🖥
-    storage:    { lbl: 'Storage',      icon: '\u{1F4BE}', col: '#0e7490' },  // 💾
-    hypervisor: { lbl: 'Hypervisor',   icon: '\u{1F9F1}', col: '#7c2d12' },  // 🧱
-    camera:     { lbl: t('detail.type.camera'),  icon: '\u{1F4F7}', col: '#71717a' },  // 📷
-    printer:    { lbl: t('detail.type.printer'), icon: '\u{1F5A8}',  col: '#52525b' },  // 🖨
-    client:     { lbl: t('detail.type.client'),  icon: '\u{1F4BB}', col: '#0ea5e9' },  // 💻
-    ups:        { lbl: t('detail.type.ups'),     icon: '\u{1F50B}', col: '#16a34a' },  // 🔋
-    homeauto:   { lbl: 'Smart Home',   icon: '\u{1F3E0}', col: '#ea580c' },  // 🏠
-    mailserver: { lbl: 'Mail-Server',  icon: '\u{2709}\u{FE0F}',  col: '#7c3aed' },  // ✉️
-    webserver:  { lbl: 'Web-Server',   icon: '\u{1F310}', col: '#0d9488' },  // 🌐
-    container:  { lbl: 'Container',    icon: '\u{1F4E6}', col: '#0369a1' },  // 📦
-    monitoring: { lbl: 'Monitoring',   icon: '\u{1F4CA}', col: '#9333ea' },  // 📊
-    linux:      { lbl: 'Linux Server', icon: '\u{1F427}', col: '#0f172a' },  // 🐧
-    windows:    { lbl: 'Windows',      icon: '\u{1FA9F}', col: '#1d4ed8' },  // 🪟
-    macos:      { lbl: 'macOS',        icon: '\u{1F34F}', col: '#52525b' },  // 🍏
-    internet:   { lbl: 'Internet',     icon: '\u{1F30D}', col: '#3b82f6' },  // 🌍
+    firewall:   { lbl: 'Firewall',     ti: 'shield',          col: '#dc2626' },
+    router:     { lbl: 'Router',       ti: 'router',          col: '#7c3aed' },
+    switch:     { lbl: 'Switch',       ti: 'network',         col: '#2563eb' },
+    wireless:   { lbl: 'Wireless AP',  ti: 'wifi',            col: '#0891b2' },
+    server:     { lbl: 'Server',       ti: 'server',          col: '#475569' },
+    storage:    { lbl: 'Storage',      ti: 'database',        col: '#0e7490' },
+    hypervisor: { lbl: 'Hypervisor',   ti: 'stack-2',         col: '#7c2d12' },
+    camera:     { lbl: t('detail.type.camera'),  ti: 'camera',         col: '#71717a' },
+    printer:    { lbl: t('detail.type.printer'), ti: 'printer',        col: '#52525b' },
+    client:     { lbl: t('detail.type.client'),  ti: 'device-desktop', col: '#0ea5e9' },
+    ups:        { lbl: t('detail.type.ups'),     ti: 'battery',        col: '#16a34a' },
+    homeauto:   { lbl: 'Smart Home',   ti: 'home',            col: '#ea580c' },
+    mailserver: { lbl: 'Mail-Server',  ti: 'mail',            col: '#7c3aed' },
+    webserver:  { lbl: 'Web-Server',   ti: 'world-www',       col: '#0d9488' },
+    container:  { lbl: 'Container',    ti: 'box',             col: '#0369a1' },
+    monitoring: { lbl: 'Monitoring',   ti: 'chart-bar',       col: '#9333ea' },
+    linux:      { lbl: 'Linux Server', ti: 'terminal-2',      col: '#0f172a' },
+    windows:    { lbl: 'Windows',      ti: 'brand-windows',   col: '#1d4ed8' },
+    macos:      { lbl: 'macOS',        ti: 'brand-apple',     col: '#52525b' },
+    internet:   { lbl: 'Internet',     ti: 'world',           col: '#3b82f6' },
 };
 
 function typeInfo(type) {
-    return TYPE_INFO[type] || { lbl: t('detail.type.unknown'), icon: '❓', col: '#94a3b8' };  // ❓
+    return TYPE_INFO[type] || { lbl: t('detail.type.unknown'), ti: 'help-circle', col: '#94a3b8' };  // ❓
+}
+
+// lesbareHue — eine Typ-Farbe (TYPE_INFO.col) so zurueckgeben, dass sie als TEXT
+// lesbar bleibt. Die Werte sind fuer HELLEN Grund getont; dunkle Huetöne wie
+// linux #0f172a, hypervisor #7c2d12 oder printer #52525b verschwinden auf einem
+// dunklen Panel (das Detail-Panel haengt als .nt-float am body — CLAUDE.md:
+// feste Farben loesen dort nicht ueber Token auf). Das Icon ist darum laengst
+// var(--nt-text); fuer das farbige Typ-Label/die Typ-Pille, die die Hue tragen
+// SOLLEN, heben wir auf dunklem Theme nur die Helligkeit auf eine Schwelle an
+// (Richtung Weiss, Hue bleibt). Luminanz ist linear in R/G/B, darum ist der
+// Misch-Anteil t = (Ziel - L) / (1 - L). Hell-Theme + schon helle Hues: identisch.
+function lesbareHue(hex) {
+    if (!isDark()) return hex;
+    const m = /^#?([0-9a-fA-F]{6})$/.exec(hex);
+    if (!m) return hex;
+    const n = parseInt(m[1], 16);
+    let r = (n >> 16) & 255, g = (n >> 8) & 255, b = n & 255;
+    const L = (0.2126 * r + 0.7152 * g + 0.0722 * b) / 255;
+    const ZIEL = 0.62;            // genug Kontrast auf --nt-surface (dunkel)
+    if (L >= ZIEL) return hex;
+    const t = (ZIEL - L) / (1 - L);
+    r = Math.round(r + (255 - r) * t);
+    g = Math.round(g + (255 - g) * t);
+    b = Math.round(b + (255 - b) * t);
+    return '#' + (0x1000000 | (r << 16) | (g << 8) | b).toString(16).slice(1);
 }
 
 /** Mehrere Kinder auf einmal anhaengen; null und '' werden uebersprungen. */
@@ -309,8 +335,12 @@ export function showDetail(panel, d, cy) {
     /** Die Typ-Zelle: fettes Icon + Label in der Typfarbe. */
     const typZelle = function(mitStern) {
         const s = el('span');
-        fuege(s, el('b', 'color:' + ti.col, ti.icon + ' ' + ti.lbl),
-                 mitStern ? sternchen() : null);
+        const bEl = el('b', 'color:' + lesbareHue(ti.col));
+        // Icon theme-sicher (var(--nt-text)); das Label traegt die Typ-Farbe,
+        // auf Dunkel aufgehellt (lesbareHue), sonst unlesbar bei dunklen Huetönen.
+        bEl.innerHTML = '<span style="color:var(--nt-text)">' + nticon(ti.ti)
+            + '</span> ' + esc(ti.lbl);
+        fuege(s, bEl, mitStern ? sternchen() : null);
         return s;
     };
 
@@ -364,6 +394,19 @@ export function showDetail(panel, d, cy) {
     } else {
         identitaet.push(idRow('IP', d.ip || '—'));
         identitaet.push(idRow('Interface', ifaceCell()));
+        // Switch-Stack: "4 members" (+ "1 down" in Gefahrfarbe, wenn ein Member
+        // ausgefallen ist). Nur an echten Stacks (>=2 Einheiten). failed==null
+        // heisst "Zustand nicht gemeldet" -> nur die Member-Zahl, kein Alarm.
+        if (d.stack && d.stack.members >= 2) {
+            const sv = el('span');
+            sv.appendChild(el('b', '', t('detail.stack.members', { n: d.stack.members })));
+            if (typeof d.stack.failed === 'number' && d.stack.failed > 0) {
+                sv.appendChild(el('span',
+                    'color:' + lesbareHue('#dc2626') + ';margin-left:5px;font-weight:700',
+                    t('detail.stack.down', { n: d.stack.failed })));
+            }
+            identitaet.push(idRow(t('detail.stack.label'), sv));
+        }
     }
 
     // Metrik-Numeric-Liste (zusaetzlich zu den Rings — gibt exakte Werte
@@ -616,13 +659,20 @@ export function showDetail(panel, d, cy) {
     const kopf = el('div', 'display:flex;align-items:center;justify-content:space-between;'
         + 'margin-bottom:8px;gap:6px');
     const kopfLinks = el('div', 'display:flex;align-items:center;gap:6px;flex:1;min-width:0');
-    kopfLinks.appendChild(el('span', 'font-size:18px;line-height:1;flex-shrink:0', ti.icon));
+    // Icon-Farbe aus dem Theme-Token, NICHT der festen Typ-Farbe: ti.col ist fuer
+    // hellen Grund getont (dunkle Huetöne wie linux #0f172a) und verschwindet auf
+    // dunklem Panel (CLAUDE.md: feste Farben auf .nt-float). Die Typ-Farbe traegt
+    // die Typ-Pille daneben — dort auf Dunkel via lesbareHue aufgehellt.
+    const kopfIcon = el('span', 'line-height:1;flex-shrink:0;color:var(--nt-text)');
+    kopfIcon.innerHTML = nticon(ti.ti, 18);
+    kopfLinks.appendChild(kopfIcon);
     const name = el('span', 'font-weight:700;font-size:14px;color:var(--nt-text);'
         + 'overflow:hidden;text-overflow:ellipsis;white-space:nowrap', d.label);
     name.setAttribute('title', d.label || '');
     kopfLinks.appendChild(name);
+    const pilleCol = lesbareHue(ti.col);
     const typPille = el('span', 'display:inline-block;padding:1px 6px;border-radius:9px;'
-        + 'background:' + ti.col + '22;color:' + ti.col + ';'
+        + 'background:' + pilleCol + '22;color:' + pilleCol + ';'
         + 'font-size:9px;font-weight:700;letter-spacing:0.04em;text-transform:uppercase;'
         + 'flex-shrink:0', ti.lbl);
     fuege(typPille, sternchen());

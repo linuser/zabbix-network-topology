@@ -60,6 +60,8 @@ final class NodeBuilder {
         // VLAN-Mitgliedschaft je Host (hid => {vlans, byIfIndex, access}), aus
         // nt.vlan.walk via VlanParser. Fuer den VLAN-Filter (Knoten + Kanten).
         $host_vlan          = $metrics['vlan'] ?? [];
+        // Switch-Stack je Host (hid => {members, failed|null}); nur Stacks drin.
+        $host_stack         = $metrics['stack'] ?? [];
         // STP-Portzustaende je Host (ifIndex => state). Fuer das Node-Flag
         // "blockt dieser Host IRGENDWO einen Port" — das trennt eine echte
         // Loop-Gefahr von Redundanz, die STP auf einem Link bremst, den die
@@ -348,6 +350,11 @@ final class NodeBuilder {
                                  : array_map(static fn($v) => ['id' => $v['id'], 'name' => $v['name']],
                                              $host_vlan[$hid]['vlans']),
                 'vlan_by_if'  => !empty($host_vlan[$hid]['byIfIndex']) ? $host_vlan[$hid]['byIfIndex'] : null,
+                // Switch-Stack (NT Switch Stack by SNMP): members = Zahl der
+                // physischen Einheiten (ENTITY-MIB chassis), failed = ausgefallene
+                // Member (ENTITY-STATE-MIB, null wenn nicht gemeldet). null, wo
+                // der Host kein Stack ist -> Frontend zeichnet dann kein Badge.
+                'stack'       => $host_stack[$hid] ?? null,
                 // UniFi-Client-Endgeraet (Template „… - Client")? Steuert Karte
                 // (Default ausgeblendet, Klick-Fokus) und Kategorie in den Views.
                 'is_client'   => $is_client,

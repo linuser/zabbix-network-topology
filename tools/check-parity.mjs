@@ -228,6 +228,53 @@ for (const { name, re, files } of BLOCKS) {
     }
 }
 
+// ── 2b. Widget-Node-Icons ↔ NT_ICON_DS ──────────────────────────────────────
+//
+// Das Topology-Widget ist ES5 und kann nt-icons.js nicht importieren (jsLoader).
+// tools/gen-icons.mjs injiziert darum den noetigen Pfad-Datensatz als Block
+// zwischen <<nt-widget-icons>>-Marker in widget.class.js. Hier wird geprueft,
+// dass dieser Block Glyph fuer Glyph NT_ICON_DS gleicht — sonst driften Karte
+// und Widget (z.B. nach einem @tabler/icons-Update). Rein per String-Parsing,
+// damit der Gate auch in der CI ohne ESM-Interop laeuft.
+console.log('\nWidget-Node-Icons (widget.class.js <<nt-widget-icons>>)');
+{
+    // "name": [ "...", "..." ]  — d-Strings tragen keine eckige Klammer, daher
+    // reicht [^\]]* bis zur ersten schliessenden Klammer.
+    const parsePairs = (text) => {
+        const out = {};
+        const re = /"([^"]+)":\s*(\[[^\]]*\])/g;
+        let m;
+        while ((m = re.exec(text)) !== null) {
+            try { out[m[1]] = JSON.parse(m[2]); } catch (e) { /* skip */ }
+        }
+        return out;
+    };
+    const src = parsePairs(read('assets/js/modules/nt-icons.js'));
+    const wm = read('widgets/widget/assets/js/widget.class.js')
+        .match(/<<nt-widget-icons>>([\s\S]*?)<<\/nt-widget-icons>>/);
+    if (!wm) {
+        fail('Marker-Block <<nt-widget-icons>> nicht gefunden');
+    }
+    else {
+        const widget = parsePairs(wm[1]);
+        const names = Object.keys(widget);
+        if (names.length === 0) {
+            fail('kein Glyph im Widget-Block — gen-icons gelaufen?');
+        }
+        else {
+            let drift = 0;
+            for (const name of names) {
+                if (!src[name]) { fail(`${name}: nicht in NT_ICON_DS`); drift++; }
+                else if (JSON.stringify(widget[name]) !== JSON.stringify(src[name])) {
+                    fail(`${name}: weicht von NT_ICON_DS ab — npm run build schreibt es zurecht`);
+                    drift++;
+                }
+            }
+            if (drift === 0) { pass(`${names.length} Node-Glyphen identisch zu NT_ICON_DS`); }
+        }
+    }
+}
+
 // ── 3. Compliance-Pruefschluessel JS ↔ PHP ──────────────────────────────────
 //
 // Ein zweites Duplikat derselben Klasse wie die Health-Formel: die Compliance-

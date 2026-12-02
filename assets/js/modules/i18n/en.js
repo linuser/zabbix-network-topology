@@ -14,6 +14,7 @@ export default {
     'tabs.diag':       'Diag',
 
     // Base toolbar
+    'toolbar.menu.layers':   'Layers',
     'toolbar.menu.view':     'View',
     'toolbar.menu.layout':   'Layout',
     'toolbar.menu.tools':    'Tools',
@@ -384,6 +385,9 @@ export default {
     'detail.badge.sla': 'SLA',
     'detail.badge.sla.tip': 'A problem on this host affects a Zabbix service (SLA-relevant)',
     'detail.badge.note': 'Note',
+    'detail.stack.label': 'Stack',
+    'detail.stack.members': '{n} members',
+    'detail.stack.down': '{n} down',
     'detail.ago': '{v} ago',
     'quality.measured': 'measured',
     'quality.estimated': 'estimated',

@@ -10,27 +10,60 @@
 
 import { SEV_COL, grpColor, statusColor } from './severity.js';
 import { isDark } from './utils.js';
+import { NT_ICON_DS } from './nt-icons.js';
 
+// Geraetetyp -> Tabler-Glyph-Name. Die d-Pfade liegen in nt-icons.js
+// (NT_ICON_DS, 24x24-Grid, MIT); glyphGroup() unten zeichnet sie zentriert in
+// das 96er-Node-Canvas. Loest die frueheren hand-gezeichneten Pfade ab —
+// gleiche Icon-Sprache wie Toolbar/Table/Detail-Panel. Dieselbe Typ->Glyph-
+// Zuordnung wie render-table.js/detail-panel.js, damit ein Host auf der KARTE
+// und in der TABELLE dasselbe Icon traegt (vorher fielen hypervisor/linux/
+// windows/… hier auf 'server' zurueck, waehrend die Tabelle sie korrekt zeigte).
 export const TYPE_ICON = {
-    server:   'M-11,-13 h22 v4 h-22z M-11,-6 h22 v4 h-22z M-11,1 h22 v4 h-22z M-11,8 h22 v4 h-22z M8,-11 a1.5,1.5 0 1,1 0,0.01 M8,-4 a1.5,1.5 0 1,1 0,0.01 M8,3 a1.5,1.5 0 1,1 0,0.01 M8,10 a1.5,1.5 0 1,1 0,0.01',
-    firewall: 'M0,-13 L11,-8 L11,1 C11,8 6,12 0,14 C-6,12 -11,8 -11,1 L-11,-8z M-4,1 h8 M-2,-4 h4 M0,-7 v3',
-    router:   'M0,-12 a12,12 0 1,1 0,0.01z M-12,0 h24 M-6,-6 L6,6 M6,-6 L-6,6 M0,-12 v24',
-    switch:   'M-12,-5 h24 v10 h-24z M-9,0 v-8 M-5,0 v-8 M-1,0 v-8 M3,0 v-8 M7,0 v-8 M-9,-4 h2 v-4 h-2z',
-    wireless: 'M0,9 a2,2 0 1,1 0,0.01 M-4,4 a6,6 0 0,1 8,0 M-8,0 a12,12 0 0,1 16,0 M-12,-4 a18,18 0 0,1 24,0',
-    storage:  'M-11,-11 h22 v6 h-22z M-11,-2 h22 v6 h-22z M-11,7 h22 v6 h-22z M7,-8 a1.5,1.5 0 1,1 0,0.01 M7,1 a1.5,1.5 0 1,1 0,0.01',
-    camera:   'M-11,-7 h15 l3,-4 h4 l3,4 h3 v14 h-28z M0,3 a5,5 0 1,1 0,0.01',
-    printer:  'M-10,-1 h20 v9 h-20z M-7,-9 h14 v8 h-14z M-7,8 h14 v8 h-14z M-4,11 h8 M-4,14 h8',
-    // Endgeraet/Client — Monitor mit Standfuss (unterscheidet sich vom Server/Storage)
-    client:   'M-11,-10 h22 v14 h-22z M-8,-7 h16 v8 h-16z M-2,4 h4 v3 h-4z M-7,7 h14 v2 h-14z',
-    // Gestapelte Karten — visualisiert eine Gruppe von Hosts (Group-View)
-    group:    'M-11,-9 h18 v14 h-18z M-7,-13 h18 v14 h-18z M-3,-5 h8 M-3,-1 h8 M-3,3 h8',
-    // Wolke — virtueller Internet-Knoten (Hierarchie-Layout)
-    internet: 'M-10,4 a6,6 0 0,1 0,-12 a6,6 0 0,1 5,3 a5,5 0 0,1 9,2 a5,5 0 0,1 0,7 z',
+    server:     'server',
+    firewall:   'shield',
+    router:     'router',
+    switch:     'network',
+    wireless:   'wifi',
+    storage:    'database',
+    camera:     'camera',
+    printer:    'printer',
+    client:     'device-desktop',
+    group:      'stack-2',
+    internet:   'cloud',
+    hypervisor: 'stack-2',
+    linux:      'terminal-2',
+    windows:    'brand-windows',
+    macos:      'brand-apple',
+    ups:        'battery',
+    homeauto:   'home',
+    mailserver: 'mail',
+    webserver:  'world-www',
+    container:  'box',
+    monitoring: 'chart-bar',
     // Ghost-Knoten (§9) haben BEWUSST kein Icon hier: makeNodeImage wuerde einen
     // Severity-Ring drumherum zeichnen (severity 0 = gruen = "OK"), was bei einem
     // NICHT ueberwachten Geraet die falsche Aussage waere. Sie werden stattdessen
     // per Style gezeichnet (gestrichelter grauer Kreis, render-tech-style.js).
 };
+
+// Einen Tabler-Glyph (NT_ICON_DS) als <g> rendern: zentriert auf (cx,cy),
+// skaliert. translate(-12,-12) rueckt den Icon-Mittelpunkt (12,12) des
+// 24er-Grids auf den Gruppenursprung. Farbe/Opacity/Strichbreite kommen vom
+// Aufrufer (SVG erreicht keine CSS-Variable, CLAUDE.md) — so bleibt der
+// Theme-im-Cache-Key-Mechanismus intakt. Statische Pfade aus der Map, kein
+// Fremdeingabe-Pfad.
+function glyphGroup(name, cx, cy, scale, stroke, opacity, strokeWidth) {
+    const ds = NT_ICON_DS[name] || NT_ICON_DS.server;
+    let paths = '';
+    for (let i = 0; i < ds.length; i++) { paths += '<path d="' + ds[i] + '"/>'; }
+    return '<g transform="translate(' + cx + ',' + cy + ') scale(' + scale
+        + ') translate(-12,-12)" fill="none" stroke="' + stroke
+        + '" stroke-width="' + (strokeWidth || 2)
+        + '" stroke-linecap="round" stroke-linejoin="round"'
+        + (opacity != null ? ' opacity="' + opacity + '"' : '')
+        + '>' + paths + '</g>';
+}
 
 // Ring-Geometrie
 const C = 48, RO = 42, RI = 26;
@@ -116,7 +149,10 @@ export function makeNodeImage(d) {
         (typeof d.wlan_clients === 'number') ? d.wlan_clients : '',
         // Root-Bridge-Marker — sonst behaelt der Bild-Cache die Krone (oder ihr
         // Fehlen) nach einem Wechsel der Wurzel bei.
-        d._stpRoot ? 1 : 0
+        d._stpRoot ? 1 : 0,
+        // Stack-Badge (×N / Ausfall) — sonst zeigt der Cache die alte Member-Zahl
+        // oder verpasst, dass ein Member ausgefallen ist.
+        d.stack ? (d.stack.members + ':' + (d.stack.failed == null ? 'x' : d.stack.failed)) : ''
     ].join('|');
     if (_imgCache[key]) return _imgCache[key];
 
@@ -239,11 +275,8 @@ export function makeNodeImage(d) {
         // Halo druebergelegt damit man den Host-Typ noch erkennt aber sofort
         // sieht "der ist tot". Halo ist noetig weil das X sonst optisch in den
         // Icon-Strichen verschwimmt.
-        const icon = TYPE_ICON[d.type] || TYPE_ICON.server;
-        p += '<g transform="translate(' + C + ',' + C
-           + ') scale(0.62)" fill="none" stroke="#9ca3af" stroke-width="1.6"'
-           + ' stroke-linecap="round" stroke-linejoin="round" opacity="0.32">'
-           + '<path d="' + icon + '"/></g>';
+        const name = TYPE_ICON[d.type] || TYPE_ICON.server;
+        p += glyphGroup(name, C, C, 0.72, '#9ca3af', '0.32', 1.6);
         // Weisser Halo unter dem roten X — sorgt fuer klare Kanten gegen das
         // darunterliegende Type-Icon.
         p += '<g transform="translate(' + C + ',' + C + ')"'
@@ -267,10 +300,8 @@ export function makeNodeImage(d) {
             + '<path d="M-7,-3 L-4,0 M-4,-3 L-7,0 M4,-3 L7,0 M7,-3 L4,0" stroke="#94a3b8" stroke-width="2" stroke-linecap="round" fill="none"/>'
             + '</g>';
     } else {
-        const icon = TYPE_ICON[d.type] || TYPE_ICON.server;
-        p += '<g transform="translate(' + C + ',' + C
-           + ') scale(0.62)" fill="none" stroke="' + glyphStroke + '" stroke-width="1.6"'
-           + ' stroke-linecap="round" stroke-linejoin="round"><path d="' + icon + '"/></g>';
+        const name = TYPE_ICON[d.type] || TYPE_ICON.server;
+        p += glyphGroup(name, C, C, 0.72, glyphStroke, null, 2);
     }
 
     // Pin-Icon top-left
@@ -312,6 +343,27 @@ export function makeNodeImage(d) {
         p += '<text x="' + cX + '" y="' + cY + '" text-anchor="middle" dominant-baseline="central"'
            + ' font-family="sans-serif" font-size="' + (cLabel.length > 2 ? 8 : 10) + '"'
            + ' font-weight="700" fill="white">' + cLabel + '</text>';
+    }
+
+    // Switch-Stack-Badge "×N" UNTEN rechts: der Knoten ist EIN gezeichneter Host,
+    // aber physisch mehrere Einheiten (StackWise/Virtual Chassis/VSF). Neutral-
+    // slate, wenn alle Member laufen; amber, wenn ein Member ausgefallen ist
+    // (failed>0). failed==null heisst "Zustand nicht gemeldet" -> neutral, kein
+    // falscher Alarm. Stacks sind Switches; die WLAN-Badge-Ecke (wireless) ist
+    // damit frei. Eine Pille statt Kreis, weil "×12" breiter ist als ein Kreis.
+    if (d.stack && d.stack.members >= 2) {
+        const sLabel = '×' + (d.stack.members > 99 ? '99+' : d.stack.members);
+        const sFail  = (typeof d.stack.failed === 'number') && d.stack.failed > 0;
+        const sFill  = sFail ? '#f59e0b' : '#475569';
+        const sW = sLabel.length * 6 + 10;
+        const sH = 16;
+        const sX = C * 2 - sW - 2;
+        const sY = C * 2 - sH - 2;
+        p += '<rect x="' + sX + '" y="' + sY + '" width="' + sW + '" height="' + sH + '"'
+           + ' rx="' + (sH / 2) + '" fill="' + sFill + '" stroke="white" stroke-width="1.5"/>';
+        p += '<text x="' + (sX + sW / 2) + '" y="' + (sY + sH / 2) + '" text-anchor="middle"'
+           + ' dominant-baseline="central" font-family="sans-serif" font-size="10"'
+           + ' font-weight="700" fill="white">' + sLabel + '</text>';
     }
 
     // Root-Bridge-Marker (STP): kleine Krone oben LINKS. Oben rechts sitzen

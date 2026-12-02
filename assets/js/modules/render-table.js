@@ -29,19 +29,21 @@ import { toast } from './toast.js';
 import { NT_TABLE_MODE_KEY, NT_ITEMS_PATTERN_KEY, NT_ITEMS_HIDE_EMPTY_KEY,
          NT_ITEMS_HEATMAP_KEY } from './storage.js';
 import { showDetail } from './detail-panel.js';
+import { nticon } from './nt-icons.js';
 
-// Konsistent mit detail-panel.js (TYPE_INFO dort dupliziert hier nur was wir
-// für Spalte "Type" brauchen — vollständige Kopie wäre Overkill).
+// Geraetetyp -> Tabler-Icon-Name (nticon rendert daraus inline-SVG). Loest den
+// fruehen Emoji-Mix ab, der je OS/Browser anders aussah. Konsistent mit der
+// TYPE_INFO-Map in detail-panel.js (dort mit Label + Farbe).
 const TYPE_ICON = {
-    firewall: '\u{1F525}', router: '\u{1F4E1}', switch: '\u{1F500}',
-    wireless: '\u{1F4F6}', server: '\u{1F5A5}', storage: '\u{1F4BE}',
-    hypervisor: '\u{1F9F1}', camera: '\u{1F4F7}', printer: '\u{1F5A8}',
-    ups: '\u{1F50B}', homeauto: '\u{1F3E0}', mailserver: '\u2709\uFE0F',
-    webserver: '\u{1F310}', container: '\u{1F4E6}', monitoring: '\u{1F4CA}',
-    linux: '\u{1F427}', windows: '\u{1FA9F}', macos: '\u{1F34F}',
-    internet: '\u{1F30D}',
-    // Dasselbe Symbol wie der Umschalter in der Werkzeugleiste.
-    ghost: '\u{1F47B}',
+    firewall: 'shield', router: 'router', switch: 'network',
+    wireless: 'wifi', server: 'server', storage: 'database',
+    hypervisor: 'stack-2', camera: 'camera', printer: 'printer',
+    client: 'device-desktop',
+    ups: 'battery', homeauto: 'home', mailserver: 'mail',
+    webserver: 'world-www', container: 'box', monitoring: 'chart-bar',
+    linux: 'terminal-2', windows: 'brand-windows', macos: 'brand-apple',
+    internet: 'world',
+    ghost: 'ghost',
 };
 const TYPE_LBL = {
     firewall: 'Firewall', router: 'Router', switch: 'Switch',
@@ -1080,7 +1082,7 @@ export function rowHtml(n, baseUrl, theme) {
     // soll hier gar nicht erst zweimal getroffen werden koennen.
     const sevCol = statusColor(n);
     const sevLbl = statusLabel(n, t('detail.ghost.status'));
-    const ti = TYPE_ICON[n.type] || '\u2753';
+    const ti = nticon(TYPE_ICON[n.type] || 'help-circle', 15);
     const tl = TYPE_LBL[n.type] || (n.type || t('table.type.unknown'));
     const grp = n._primaryGroup || '';
     const grpCol = grp ? grpColor(grp) : theme.subSoft;
@@ -1253,11 +1255,11 @@ export function rowHtml(n, baseUrl, theme) {
             // Karte ("create host from ghost") — dort steht der Melder daneben,
             // den das Anlegen braucht.
             + (istGeist ? ''
-                : actBtn(latestUrl, '\u{1F4CA}', 'Latest Data')
-                + actBtn(probUrl,   '\u26A0',    t('table.problems'))
-                + actBtn(chartsUrl, '\u{1F4C8}', 'Graphs')
+                : actBtn(latestUrl, nticon('list-details', 14), 'Latest Data')
+                + actBtn(probUrl, nticon('alert-triangle', 14), t('table.problems'))
+                + actBtn(chartsUrl, nticon('chart-line', 14), 'Graphs')
                 + (window.NT_CONFIG && window.NT_CONFIG.can_edit
-                    ? actBtn(editUrl, '\u2699\uFE0F', t('table.act.edit'))
+                    ? actBtn(editUrl, nticon('settings', 14), t('table.act.edit'))
                     : ''))
             + '</td>'
         + '</tr>';

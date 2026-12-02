@@ -22,6 +22,7 @@ guide.
 | **[STP-SETUP.md](STP-SETUP.md)** | **Loop & ring detection** from the switches' Spanning-Tree state — safe redundant rings vs. a loop that is actually forwarding. One template (+ one optional cron). |
 | **[VLAN-SETUP.md](VLAN-SETUP.md)** | The **802.1Q VLAN** view — pick a VLAN and see only the devices and links it runs on. One template (standard Q-BRIDGE-MIB). |
 | **[POE-SETUP.md](POE-SETUP.md)** | **Power-over-Ethernet** on the switch faceplate — the PoE class per port and the switch's power budget. One template. |
+| **[STACK-SETUP.md](STACK-SETUP.md)** | The **switch-stack badge** — a "×N" count on a stacked switch (StackWise / Virtual Chassis / VSF …), amber when a member is down. One template (standard ENTITY-MIB). |
 | **[UNIFI-SETUP.md](UNIFI-SETUP.md)** | **UniFi gear** — switches, APs and the gateway with their ports and uplink topology, from the UniFi Network API templates. |
 | **[PLAN-SETUP.md](PLAN-SETUP.md)** | The **Plan view** — an aerial photo or floor plan behind the map, devices dragged onto their real physical spot, live status on each. |
 | **[FDB-SETUP.md](FDB-SETUP.md)** | The **MAC/IP finder** — "which switch port is this MAC on?" Four items added to a switch. |

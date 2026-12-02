@@ -44,6 +44,7 @@ import { collapseLeaves, expandLeaves, isCollapsed, collapseLabel,
          setCollapsePref, onCollapseChanged } from './collapse-leaves.js';
 import { isRootCauseActive, clearRootCause, toggleRootCause } from './root-cause.js';
 import { t } from './i18n.js';
+import { nticon } from './nt-icons.js';
 import { toast } from './toast.js';
 import { parseQuery, matchQuery, nodeToQueryFields } from './query.js';
 import { isLinkModeActive, enterLinkMode, exitLinkMode } from './manual-links.js';
@@ -75,7 +76,13 @@ export function setupToolbar(cy, wrap, nodes, groupNames, isDark, useLayout) {
 
     // Die Tabs werden von ensureBaseToolbar() gemanagt — hier nur
     // tech-spezifische Buttons.
-    function mkbtn(id, lbl, fn) {
+    // Optionaler 4. Parameter `icon`: ein Tabler-Glyph-Name (siehe nt-icons.js).
+    // Ist er gesetzt, zeigt der Button das inline-SVG statt eines Text-Glyphs,
+    // und `lbl` dient als aria-label/Titel (Icon-only-Button). Ohne icon bleibt
+    // alles wie bisher (b.textContent = lbl). nticon() liefert statisches SVG aus
+    // der erzeugten Map — kein Fremdeingabe-Pfad (eslint: nticon ist als
+    // Escape-Methode registriert).
+    function mkbtn(id, lbl, fn, icon) {
         const existing = id ? document.getElementById(id) : null;
         if (existing) {
             // Wiederverwenden, aber alte Event-Listener abwerfen: cloneNode kopiert
@@ -90,7 +97,13 @@ export function setupToolbar(cy, wrap, nodes, groupNames, isDark, useLayout) {
         const b = document.createElement('button');
         b.className = 'btn-alt btn-small';
         b.style.marginLeft = '4px';
-        b.textContent = lbl;
+        if (icon) {
+            b.innerHTML = nticon(icon);
+            if (lbl) { b.setAttribute('aria-label', lbl); b.title = lbl; }
+        }
+        else {
+            b.textContent = lbl;
+        }
         if (id) b.id = id;
         if (fn) b.addEventListener('click', fn);
         if (bar && isFirstRun) bar.appendChild(b);
@@ -1027,14 +1040,12 @@ export function setupToolbar(cy, wrap, nodes, groupNames, isDark, useLayout) {
         const c = window._ntCy;
         return (c && !(c.destroyed && c.destroyed())) ? c : null;
     }
-    const bUndo = mkbtn('nt-btn-undo', '↶', function() {
+    const bUndo = mkbtn('nt-btn-undo', t('toolbar.undo.tip'), function() {
         const c = _cyLive(); if (c) undoLayout(c);
-    });
-    bUndo.title = t('toolbar.undo.tip');
-    const bRedo = mkbtn('nt-btn-redo', '↷', function() {
+    }, 'arrow-back-up');
+    const bRedo = mkbtn('nt-btn-redo', t('toolbar.redo.tip'), function() {
         const c = _cyLive(); if (c) redoLayout(c);
-    });
-    bRedo.title = t('toolbar.redo.tip');
+    }, 'arrow-forward-up');
     // Button-Zustand zentral: layout-history meldet (canUndo, canRedo). Per ID
     // aktualisiert, weil mkbtn die Buttons bei jedem Setup ersetzt.
     function _updUndoRedo(cu, cr) {

@@ -1,0 +1,55 @@
+zabbix_export:
+  version: '7.0'
+  template_groups:
+    - uuid: 7df96b18c230490a9a0a9e2307226338
+      name: Templates/Network devices
+  templates:
+    - uuid: 2bbce5acdf884511bc47269ddc78d8b5
+      template: 'NT Switch Stack by SNMP'
+      name: 'NT Switch Stack by SNMP'
+      description: |
+        Tells the "Network Topology for Zabbix" frontend module that a switch is
+        a STACK (several physical units under one management IP) and how many
+        members it has, over the standard ENTITY-MIB (RFC 6933). A stacked switch
+        already draws as one node on the map; this adds the "x4" badge behind it.
+
+        What the module shows:
+          - a "xN" badge on the switch node (N = number of stack members)
+          - the badge turns amber and the detail panel reads "1 down" when a
+            member reports entStateOper = disabled (ENTITY-STATE-MIB, RFC 4268)
+
+        What it needs from the switch:
+          - entPhysicalClass (1.3.6.1.2.1.47.1.1.1.1.5) is the standard column;
+            every unit of a stack reports class chassis(3), a single switch
+            reports exactly one. >= 2 chassis entries = a stack of that many.
+          - entStateOper (1.3.6.1.2.1.131.1.1.1.2) is OPTIONAL. Where the device
+            serves it, a disabled member is counted as "down"; where it does not,
+            the badge simply shows the member count without a state.
+          - which member is the MASTER is NOT standardized (vendor MIBs only) and
+            is deliberately not collected here.
+
+        Standards-based (ENTITY-MIB RFC 6933, ENTITY-STATE-MIB RFC 4268); no
+        external collector needed. A non-stacked switch gets no badge.
+      groups:
+        - name: Templates/Network devices
+      macros:
+        - macro: '{$NT.STACK.INTERVAL}'
+          value: 1h
+          description: 'Polling interval of the stack table. Stack membership changes very rarely (a unit is added, removed or fails), so an hour is plenty.'
+      items:
+        - uuid: f18ac04bf20141f5ae2189789f0d1375
+          name: 'Stack: entity table (SNMP walk)'
+          type: SNMP_AGENT
+          snmp_oid: 'walk[1.3.6.1.2.1.47.1.1.1.1.5,1.3.6.1.2.1.131.1.1.1.2]'
+          key: nt.stack.walk
+          delay: '{$NT.STACK.INTERVAL}'
+          history: 1h
+          trends: '0'
+          value_type: TEXT
+          description: |
+            One SNMP walk of entPhysicalClass (which physical entity is a chassis)
+            plus entStateOper (is it enabled or disabled). The module's
+            EntityStackParser counts the chassis entries to get the member count
+            and reads the operational state to find a failed member. The switch
+            registration tag nt:icon is not involved; this is purely the stack
+            count behind the existing node.

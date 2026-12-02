@@ -713,6 +713,11 @@ class NetworkTopologyData extends NetworkTopologyController {
                     // MetricExtractor per VlanParser in die VLAN-Mitgliedschaft
                     // je Host zerlegt (VLAN-Filter: Knoten + Kanten, 3.5b).
                     'nt.vlan.walk',
+                    // Switch-Stack (NT Switch Stack by SNMP): EIN ENTITY-MIB-Walk
+                    // (entPhysicalClass + entStateOper), den MetricExtractor per
+                    // EntityStackParser in {members, failed} zerlegt. Badge "×N"
+                    // am Stack-Knoten (mehrere Einheiten unter einer Mgmt-IP).
+                    'nt.stack.walk',
                     // #31 lokale LLDP-Port-Tabelle (NT LLDP Local Ports by SNMP):
                     // EIN Walk-Text (lldpLocPortId/-Subtype/-Desc), den
                     // MetricExtractor per LldpLocalPortParser zerlegt. Loest den

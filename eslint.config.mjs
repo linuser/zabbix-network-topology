@@ -71,8 +71,11 @@ export default [
         rules: {
             // esc() ist die Escaping-Konvention des Moduls — Aufrufe davon gelten
             // als sicher, alles andere Dynamische nicht.
-            'no-unsanitized/property': ['error', { escape: { methods: ['esc', '_esc'] } }],
-            'no-unsanitized/method':   ['error', { escape: { methods: ['esc', '_esc'] } }],
+            // nticon() liefert statisches inline-SVG aus der erzeugten Tabler-Map
+            // (nt-icons.js) — kein Fremdeingabe-Pfad, daher als sicher gewertet
+            // wie esc()/_esc().
+            'no-unsanitized/property': ['error', { escape: { methods: ['esc', '_esc', 'nticon'] } }],
+            'no-unsanitized/method':   ['error', { escape: { methods: ['esc', '_esc', 'nticon'] } }],
 
             // Dazugekommen, weil genau dieser Fehler ausgeliefert wurde:
             // render-geo.js rief esc() dreimal auf, ohne es aus utils.js zu

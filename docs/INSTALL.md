@@ -45,7 +45,8 @@ Notes:
   troubleshooting: [LLDP-SETUP.md](LLDP-SETUP.md).
 - **PoE** → [POE-SETUP.md](POE-SETUP.md), **STP / loop & ring detection** →
   [STP-SETUP.md](STP-SETUP.md), **MAC/IP finder** → [FDB-SETUP.md](FDB-SETUP.md),
-  **VLAN view** → [VLAN-SETUP.md](VLAN-SETUP.md).
+  **VLAN view** → [VLAN-SETUP.md](VLAN-SETUP.md), **switch-stack badge** →
+  [STACK-SETUP.md](STACK-SETUP.md).
 - **UniFi is the exception**: it is monitored through the UniFi controller API, so
   none of the `NT …` SNMP templates apply — the official *UniFi Network API*
   templates already carry ports, PoE and the uplink topology. STP, loop detection

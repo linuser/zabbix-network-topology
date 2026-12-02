@@ -2,6 +2,211 @@
 
 Changes since the first public release. Versioning: MAJOR.MINOR.PATCH.
 
+## v5.6.35 — 2026-12-02
+
+### Added
+
+- **Switch stacks show a "×N" badge.** A stacked switch (Cisco StackWise /
+  StackWise-Virtual / VSS, Juniper Virtual Chassis, Aruba VSF, …) appears on the
+  map as one node — one management IP, one LLDP chassis ID — which is the right
+  picture, but it hid how many physical units sit behind it. The node now carries
+  a small "×4" badge; the detail panel reads "4 members". When a member reports
+  `disabled` the badge turns amber and the panel adds "1 down". It reads the
+  standard ENTITY-MIB (`entPhysicalClass`, RFC 6933) to count the chassis units
+  and the optional ENTITY-STATE-MIB (`entStateOper`, RFC 4268) for the member
+  state — a single switch, or a modular chassis with line cards, gets no badge.
+  Which unit is the master is vendor-specific and is deliberately not shown.
+  Opportunistic: add the new `NT Switch Stack by SNMP` template to a switch, no
+  forced re-import. A non-stacked host is unchanged.
+
+## v5.6.34 — 2026-12-02
+
+### Fixed
+
+- **Device-type label and pill stay readable on the dark theme.** In the detail
+  panel the type icon already used the theme text colour, but the type label (in
+  the identity rows) and the type pill (in the header) still used the fixed type
+  colour. Those colours are tuned for a light background, so dark hues — Linux
+  `#0f172a`, hypervisor `#7c2d12`, printer/macOS `#52525b` — nearly vanished on a
+  dark panel. The label and pill now lift such colours toward a readable
+  brightness on the dark theme only, keeping the hue; the light theme and
+  already-bright colours are unchanged.
+
+## v5.6.33 — 2026-12-02
+
+### Fixed
+
+- **Topology widget now shows the same device icons as the map and table.** The
+  widget tile only knew 11 device types; hypervisor, Linux, Windows, macOS, UPS,
+  smart-home, mail/web server, container and monitoring hosts fell back to the
+  generic server glyph — the follow-up to 5.6.32, which fixed the same gap on the
+  map itself. The widget now covers all 21 types.
+
+### Changed
+
+- **Widget node icons can no longer drift from the map.** The topology widget is
+  ES5 and cannot import the shared icon module, so it carried its own hand-copied
+  glyph paths — the same trap the health formula and the shared data helpers hit
+  before. `tools/gen-icons.mjs` now injects the widget's device-type glyph paths
+  straight from the single Tabler source, and `ci:parity` guards the injected
+  block against the map's `NT_ICON_DS`. A Tabler update or an icon swap now
+  reaches the widget automatically; a stale copy fails the gate.
+
+## v5.6.32 — 2026-12-02
+
+### Fixed
+
+- **Map node icons now cover the same device types as the table.** Hypervisor,
+  Linux, Windows, macOS, UPS, container, mail/web server, monitoring and
+  smart-home hosts fell back to the generic server glyph on the map, while the
+  table and the detail panel already showed their proper icon. The map's
+  type→glyph map now matches, so a host shows the same icon on the map, in the
+  table and in the detail panel. No new glyphs — they were already bundled.
+
+## v5.6.31 — 2026-12-02
+
+### Fixed
+
+- **Tabs stay left-aligned on every tab (follow-up to 5.6.30).** The spacer
+  approach didn't survive `justify-content:flex-end` + `flex-wrap`: on tabs with
+  many hidden (graph-only) controls there was free space and the tab row still
+  packed right. Pinned the tab zone left with `margin-right:auto` on the tab
+  wrap itself (always present), so the tabs never jump regardless of free space
+  or wrapping.
+
+## v5.6.30 — 2026-12-02
+
+### Fixed
+
+- **Toolbar zone split no longer breaks on the Table / Management / Geo tabs.**
+  The `[tabs | actions]   [menus]` separation was done with an auto-margin on the
+  Layers menu, which is hidden on those tabs — so the margin dropped out of the
+  flex layout and the tabs jumped to the right. It now uses a persistent spacer
+  element that is always present.
+- Tab zone: `overflow-y:hidden` so the horizontal-scroll setting doesn't force a
+  vertical scrollbar that could clip the active tab or misalign the row.
+- The active tab is scrolled into view only on a real tab change, not on every
+  `ensureBaseToolbar` call (snapshot clicks and re-renders no longer nudge the
+  scroll position).
+
+All from code review.
+
+## v5.6.29 — 2026-12-02
+
+### Changed
+
+- **Toolbar: the remaining loose controls are grouped into the menus.** Fold
+  groups, collapse leaves and node size move into the Layout menu (they only act
+  on the map, so they also stop showing on the Table / Management / Geo tabs,
+  where they did nothing); Export and auto-refresh move into the Tools menu. The
+  MAC search, the zoom buttons and undo/redo stay out as primary quick actions.
+  Finishes the toolbar consolidation — the primary row is now just tabs, zoom,
+  undo/redo, MAC, and the four menus.
+
+## v5.6.28 — 2026-12-02
+
+### Changed
+
+- **Toolbar: the tab row scrolls instead of wrapping the whole bar.** With ten+
+  tabs the toolbar used to break onto a second line on a narrow window. The tab
+  zone now scrolls horizontally within itself (the active tab is scrolled into
+  view), and the menu group (Layers / View / Layout / Tools) is set off to the
+  right, so the bar reads as `[tabs | actions]   [menus]`. Step 1d of the toolbar
+  consolidation — zones and tab overflow.
+
+## v5.6.27 — 2026-12-02
+
+### Fixed
+
+- **Ghost toggle is reachable from the Table tab again.** Grouping the overlays
+  into the Layers menu (5.6.23) put the ghost show/hide toggle into that
+  graph-only menu — but the ghost filter also drives ghost **rows** in the Table
+  view, which no longer had a control for it. Moved the ghost toggle to the View
+  menu (shown on every tab); the other overlays (LLDP, VLAN, rings, bundle,
+  expected, link quality) are genuinely graph-only and stay in Layers.
+- **Detail-panel type icon no longer disappears on the dark theme.** After the
+  icon swap (5.6.24) the type icon took the fixed per-type colour, and the
+  dark-hued types (Linux, hypervisor, …) were near-invisible on a dark panel. It
+  now uses the theme text colour; the type colour is still carried by the type
+  pill.
+- **`nticon()` coerces its `size` argument to a number** — it's a registered
+  no-unsanitized escape method, so nothing raw should reach the SVG attributes.
+- Trimmed 15 unused glyphs from the icon whitelist (the generator makes
+  re-adding trivial), so the tree-shake list only holds what the module uses.
+
+All four from code review.
+
+## v5.6.26 — 2026-12-02
+
+### Changed
+
+- **Topology dashboard widget: node icons use the Tabler shapes too.** The
+  widget is ES5 (Zabbix jsLoader, no ES-module import), so it can't pull from
+  the shared icon data at runtime — the glyphs are inlined into the widget,
+  generated from the same Tabler set. They render coloured per device type
+  (keeping the tile's colourful style) instead of the old hand-drawn coloured
+  shapes, so the map and the dashboard widget now show the same device shapes.
+  Step 2b of the icon consolidation — the whole module and its widgets now speak
+  one icon language. (The inlined copy is hand-maintained, not `ci:parity`
+  guarded: change the main module and this copy together.)
+
+## v5.6.25 — 2026-12-02
+
+### Changed
+
+- **Map node icons now use Tabler glyphs.** The device glyph drawn inside each
+  node (server, switch, router, firewall, wireless, storage, camera, client,
+  group, cloud) was a hand-drawn SVG path; it is now the same Tabler icon as the
+  rest of the module, pulled from the shared icon data (`NT_ICON_DS`) and centred
+  and scaled into the node's severity ring. Every overlay is unchanged — the
+  severity ring with its notches, the STP root crown, the offline ✕, the
+  maintenance ring and wrench, and the pin / note / problem / WLAN badges — and
+  the theme-in-cache-key discipline is preserved (the glyph colour is chosen in
+  JS, since a data-URI SVG can't read a CSS variable). The Management tab's
+  category icons render from the same source. Step 2 of the icon consolidation;
+  the Topology dashboard widget keeps its own ES5 glyphs for now.
+
+## v5.6.24 — 2026-12-02
+
+### Changed
+
+- **Table: device-type column and row actions now use Tabler icons.** The TYPE
+  column (switch, server, hypervisor, container, Linux, Windows, …) and the
+  per-row action buttons (latest data, problems, graphs, edit) were a mix of
+  emoji that rendered differently across platforms and browsers. They are now
+  crisp monochrome SVG that follow the theme via `currentColor`. The detail
+  panel's type icon is converted from the same map too, so the table and the
+  panel show the same glyph for a device. Step 1c of the toolbar/icon
+  consolidation; the icon whitelist (`tools/gen-icons.mjs`) grew to 45 glyphs.
+
+## v5.6.23 — 2026-12-02
+
+### Changed
+
+- **Toolbar: map overlays grouped into a new “Layers” menu.** The overlay
+  toggles (LLDP, VLAN, rings, ghosts, bundle endpoints, expected-vs-actual, link
+  quality) used to sit loose on the toolbar, appearing one by one as their data
+  showed up — a busy row on a rich switch estate. They now live in a single
+  **Layers** menu (the map-overlay metaphor), beside the existing View / Layout /
+  Tools menus, and are hidden on tabs where they don't apply (Table, Management,
+  Geo). The menu triggers use a Tabler chevron icon instead of the Unicode `▾`.
+  Groundwork step 1b of the toolbar consolidation; see `ROADMAP.md`.
+
+## v5.6.22 — 2026-12-02
+
+### Added
+
+- **Local Tabler Icons pipeline (MIT), first glyphs swapped.** The module's
+  toolbar/menu glyphs are a mix of emoji and Unicode symbols that render
+  differently across platforms. This adds a local, tree-shaken icon pipeline:
+  `tools/gen-icons.mjs` extracts only the glyphs the module uses from
+  `@tabler/icons` (MIT) into a bundled `assets/js/modules/nt-icons.js` — no
+  webfont, no CDN, so the module still installs without Node. Icons are inline
+  SVG using `currentColor`, so they follow the light/dark theme. First swap: the
+  layout undo/redo buttons now use crisp SVG icons instead of `↶`/`↷`.
+  Groundwork for the toolbar consolidation; see `ROADMAP.md`. Tabler Icons is
+  added to `THIRD-PARTY-LICENSES.md`.
+
 ## v5.6.21 — 2026-12-02
 
 ### Fixed

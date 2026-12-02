@@ -501,54 +501,74 @@ class WidgetNetworkTopology extends CWidget {
     // (webserver, mailserver, hypervisor, ups, homeauto ...) fallen wie im
     // Hauptmodul auf 'server' zurueck. Der Severity-Ring kommt drumherum.
     _typeIcon(type) {
-        switch (type) {
-        case 'switch':
-            return '<rect x="-13" y="-3" width="26" height="11" rx="2" fill="#2f6fb3"/>'
-                + '<g fill="#fff"><rect x="-10" y="0" width="3" height="5" rx="1"/>'
-                + '<rect x="-5" y="0" width="3" height="5" rx="1"/>'
-                + '<rect x="0" y="0" width="3" height="5" rx="1"/>'
-                + '<rect x="5" y="0" width="3" height="5" rx="1"/>'
-                + '<rect x="10" y="0" width="2" height="5" rx="1"/></g>';
-        case 'router':
-            return '<circle r="12" fill="#0f8a6a"/>'
-                + '<g stroke="#fff" stroke-width="2.2" stroke-linecap="round">'
-                + '<line x1="0" y1="-7" x2="0" y2="7"/><line x1="-7" y1="0" x2="7" y2="0"/></g>'
-                + '<g fill="#fff"><polygon points="0,-10 -3,-6 3,-6"/>'
-                + '<polygon points="0,10 -3,6 3,6"/><polygon points="-10,0 -6,-3 -6,3"/>'
-                + '<polygon points="10,0 6,-3 6,3"/></g>';
-        case 'firewall':
-            return '<path d="M0,-13 L12,-8 L12,2 C12,10 6,15 0,17 C-6,15 -12,10 -12,2 L-12,-8 Z" fill="#c0392b"/>'
-                + '<g stroke="#fff" stroke-width="1.6"><line x1="-8" y1="-1" x2="8" y2="-1"/>'
-                + '<line x1="-8" y1="5" x2="8" y2="5"/><line x1="0" y1="-7" x2="0" y2="-1"/>'
-                + '<line x1="-5" y1="-1" x2="-5" y2="5"/><line x1="5" y1="-1" x2="5" y2="5"/></g>';
-        case 'wireless':
-            return '<g fill="none" stroke="#b5730f" stroke-width="2.4" stroke-linecap="round">'
-                + '<path d="M-7,2 a9,9 0 0,1 14,0"/><path d="M-11,-2.5 a14.5,14.5 0 0,1 22,0"/></g>'
-                + '<rect x="-5" y="6" width="10" height="7" rx="1.5" fill="#b5730f"/>'
-                + '<circle cx="0" cy="9.5" r="1.4" fill="#fff"/>';
-        case 'client':
-            return '<rect x="-11" y="-9" width="22" height="13" rx="2" fill="#0ea5e9"/>'
-                + '<rect x="-8" y="-6" width="16" height="8" rx="1" fill="#fff"/>'
-                + '<rect x="-2" y="4" width="4" height="3" fill="#0ea5e9"/>'
-                + '<rect x="-7" y="7" width="14" height="2" rx="1" fill="#0ea5e9"/>';
-        case 'storage':
-            return '<g fill="#6d28d9"><rect x="-12" y="-10" width="24" height="6" rx="3"/>'
-                + '<rect x="-12" y="-2" width="24" height="6" rx="3"/>'
-                + '<rect x="-12" y="6" width="24" height="6" rx="3"/></g>'
-                + '<g fill="#fff"><circle cx="7" cy="-7" r="1.4"/><circle cx="7" cy="1" r="1.4"/>'
-                + '<circle cx="7" cy="9" r="1.4"/></g>';
-        case 'camera':
-            return '<rect x="-12" y="-6" width="18" height="13" rx="2" fill="#0891b2"/>'
-                + '<polygon points="6,-3 12,-6 12,7 6,4" fill="#0891b2"/>'
-                + '<circle cx="-3" cy="0.5" r="4" fill="#fff"/>'
-                + '<circle cx="-3" cy="0.5" r="2" fill="#0891b2"/>';
-        default:
-            return '<g fill="#475569"><rect x="-12" y="-11" width="24" height="5.5" rx="1.5"/>'
-                + '<rect x="-12" y="-3" width="24" height="5.5" rx="1.5"/>'
-                + '<rect x="-12" y="5" width="24" height="5.5" rx="1.5"/></g>'
-                + '<g fill="#fff"><circle cx="-8" cy="-8.25" r="1.4"/>'
-                + '<circle cx="-8" cy="-0.25" r="1.4"/><circle cx="-8" cy="7.75" r="1.4"/></g>';
-        }
+        // Typ -> {Tabler-Glyph-Name, Farbe}: Policy, handgeschrieben.
+        // Der GLYPH-Name (ti) spiegelt die Zuordnung des Hauptmoduls (icons.js
+        // TYPE_ICON / render-table / detail-panel) — ein Geraet traegt auf Karte,
+        // in Tabelle UND Widget DASSELBE Icon. Die FARBE (c) ist dagegen die eigene
+        // Tint-Palette des Widgets (fuer die helle Kachel gewaehlt) und NICHT mit
+        // detail-panel deckungsgleich: die Karte faerbt ihr Node-Glyph gar nicht
+        // per Typ (neutraler Strich + Severity-Ring), es gibt also keine „eine
+        // Farbe ueberall". Wer hier eine Farbe aendert, muss nichts mitziehen.
+        // Die d-PFADE zum Glyph stehen im GENERIERTEN Block darunter
+        // (tools/gen-icons.mjs) — ES5/jsLoader kann nt-icons.js nicht importieren,
+        // aber so koennen die Pfade nicht mehr von der Hauptquelle driften
+        // (ci:parity bewacht den Block).
+        var MAP = {
+            'switch':     { ti: 'network',        c: '#2f6fb3' },
+            'router':     { ti: 'router',         c: '#0f8a6a' },
+            'firewall':   { ti: 'shield',         c: '#c0392b' },
+            'wireless':   { ti: 'wifi',           c: '#b5730f' },
+            'client':     { ti: 'device-desktop', c: '#0ea5e9' },
+            'camera':     { ti: 'camera',         c: '#0891b2' },
+            'storage':    { ti: 'database',       c: '#0e7490' },
+            'printer':    { ti: 'printer',        c: '#52525b' },
+            'internet':   { ti: 'cloud',          c: '#3b82f6' },
+            'group':      { ti: 'stack-2',        c: '#7c3aed' },
+            'hypervisor': { ti: 'stack-2',        c: '#7c2d12' },
+            'linux':      { ti: 'terminal-2',     c: '#0f172a' },
+            'windows':    { ti: 'brand-windows',  c: '#1d4ed8' },
+            'macos':      { ti: 'brand-apple',    c: '#52525b' },
+            'ups':        { ti: 'battery',        c: '#16a34a' },
+            'homeauto':   { ti: 'home',           c: '#ea580c' },
+            'mailserver': { ti: 'mail',           c: '#7c3aed' },
+            'webserver':  { ti: 'world-www',      c: '#0d9488' },
+            'container':  { ti: 'box',            c: '#0369a1' },
+            'monitoring': { ti: 'chart-bar',      c: '#9333ea' },
+            'server':     { ti: 'server',         c: '#475569' }
+        };
+        // <<nt-widget-icons>> ERZEUGT von tools/gen-icons.mjs — nicht hier bearbeiten.
+        var DS = {
+            "battery": ["M6 7h11a2 2 0 0 1 2 2v.5a.5 .5 0 0 0 .5 .5a.5 .5 0 0 1 .5 .5v3a.5 .5 0 0 1 -.5 .5a.5 .5 0 0 0 -.5 .5v.5a2 2 0 0 1 -2 2h-11a2 2 0 0 1 -2 -2v-6a2 2 0 0 1 2 -2"],
+            "box": ["M12 3l8 4.5l0 9l-8 4.5l-8 -4.5l0 -9l8 -4.5","M12 12l8 -4.5","M12 12l0 9","M12 12l-8 -4.5"],
+            "brand-apple": ["M8.286 7.008c-3.216 0 -4.286 3.23 -4.286 5.92c0 3.229 2.143 8.072 4.286 8.072c1.165 -.05 1.799 -.538 3.214 -.538c1.406 0 1.607 .538 3.214 .538s4.286 -3.229 4.286 -5.381c-.03 -.011 -2.649 -.434 -2.679 -3.23c-.02 -2.335 2.589 -3.179 2.679 -3.228c-1.096 -1.606 -3.162 -2.113 -3.75 -2.153c-1.535 -.12 -3.032 1.077 -3.75 1.077c-.729 0 -2.036 -1.077 -3.214 -1.077","M12 4a2 2 0 0 0 2 -2a2 2 0 0 0 -2 2"],
+            "brand-windows": ["M17.8 20l-12 -1.5c-1 -.1 -1.8 -.9 -1.8 -1.9v-9.2c0 -1 .8 -1.8 1.8 -1.9l12 -1.5c1.2 -.1 2.2 .8 2.2 1.9v12.1c0 1.2 -1.1 2.1 -2.2 1.9l0 .1","M12 5l0 14","M4 12l16 0"],
+            "camera": ["M5 7h1a2 2 0 0 0 2 -2a1 1 0 0 1 1 -1h6a1 1 0 0 1 1 1a2 2 0 0 0 2 2h1a2 2 0 0 1 2 2v9a2 2 0 0 1 -2 2h-14a2 2 0 0 1 -2 -2v-9a2 2 0 0 1 2 -2","M9 13a3 3 0 1 0 6 0a3 3 0 0 0 -6 0"],
+            "chart-bar": ["M3 13a1 1 0 0 1 1 -1h4a1 1 0 0 1 1 1v6a1 1 0 0 1 -1 1h-4a1 1 0 0 1 -1 -1l0 -6","M15 9a1 1 0 0 1 1 -1h4a1 1 0 0 1 1 1v10a1 1 0 0 1 -1 1h-4a1 1 0 0 1 -1 -1l0 -10","M9 5a1 1 0 0 1 1 -1h4a1 1 0 0 1 1 1v14a1 1 0 0 1 -1 1h-4a1 1 0 0 1 -1 -1l0 -14","M4 20h14"],
+            "cloud": ["M6.657 18c-2.572 0 -4.657 -2.007 -4.657 -4.483c0 -2.475 2.085 -4.482 4.657 -4.482c.393 -1.762 1.794 -3.2 3.675 -3.773c1.88 -.572 3.956 -.193 5.444 1c1.488 1.19 2.162 3.007 1.77 4.769h.99c1.913 0 3.464 1.56 3.464 3.486c0 1.927 -1.551 3.487 -3.465 3.487h-11.878"],
+            "database": ["M4 6a8 3 0 1 0 16 0a8 3 0 1 0 -16 0","M4 6v6a8 3 0 0 0 16 0v-6","M4 12v6a8 3 0 0 0 16 0v-6"],
+            "device-desktop": ["M3 5a1 1 0 0 1 1 -1h16a1 1 0 0 1 1 1v10a1 1 0 0 1 -1 1h-16a1 1 0 0 1 -1 -1v-10","M7 20h10","M9 16v4","M15 16v4"],
+            "home": ["M5 12l-2 0l9 -9l9 9l-2 0","M5 12v7a2 2 0 0 0 2 2h10a2 2 0 0 0 2 -2v-7","M9 21v-6a2 2 0 0 1 2 -2h2a2 2 0 0 1 2 2v6"],
+            "mail": ["M3 7a2 2 0 0 1 2 -2h14a2 2 0 0 1 2 2v10a2 2 0 0 1 -2 2h-14a2 2 0 0 1 -2 -2v-10","M3 7l9 6l9 -6"],
+            "network": ["M6 9a6 6 0 1 0 12 0a6 6 0 0 0 -12 0","M12 3c1.333 .333 2 2.333 2 6s-.667 5.667 -2 6","M12 3c-1.333 .333 -2 2.333 -2 6s.667 5.667 2 6","M6 9h12","M3 20h7","M14 20h7","M10 20a2 2 0 1 0 4 0a2 2 0 0 0 -4 0","M12 15v3"],
+            "printer": ["M17 17h2a2 2 0 0 0 2 -2v-4a2 2 0 0 0 -2 -2h-14a2 2 0 0 0 -2 2v4a2 2 0 0 0 2 2h2","M17 9v-4a2 2 0 0 0 -2 -2h-6a2 2 0 0 0 -2 2v4","M7 15a2 2 0 0 1 2 -2h6a2 2 0 0 1 2 2v4a2 2 0 0 1 -2 2h-6a2 2 0 0 1 -2 -2l0 -4"],
+            "router": ["M3 15a2 2 0 0 1 2 -2h14a2 2 0 0 1 2 2v4a2 2 0 0 1 -2 2h-14a2 2 0 0 1 -2 -2l0 -4","M17 17l0 .01","M13 17l0 .01","M15 13l0 -2","M11.75 8.75a4 4 0 0 1 6.5 0","M8.5 6.5a8 8 0 0 1 13 0"],
+            "server": ["M3 7a3 3 0 0 1 3 -3h12a3 3 0 0 1 3 3v2a3 3 0 0 1 -3 3h-12a3 3 0 0 1 -3 -3v-2","M3 15a3 3 0 0 1 3 -3h12a3 3 0 0 1 3 3v2a3 3 0 0 1 -3 3h-12a3 3 0 0 1 -3 -3l0 -2","M7 8l0 .01","M7 16l0 .01"],
+            "shield": ["M12 3a12 12 0 0 0 8.5 3a12 12 0 0 1 -8.5 15a12 12 0 0 1 -8.5 -15a12 12 0 0 0 8.5 -3"],
+            "stack-2": ["M12 4l-8 4l8 4l8 -4l-8 -4","M4 12l8 4l8 -4","M4 16l8 4l8 -4"],
+            "terminal-2": ["M8 9l3 3l-3 3","M13 15l3 0","M3 6a2 2 0 0 1 2 -2h14a2 2 0 0 1 2 2v12a2 2 0 0 1 -2 2h-14a2 2 0 0 1 -2 -2l0 -12"],
+            "wifi": ["M12 18l.01 0","M9.172 15.172a4 4 0 0 1 5.656 0","M6.343 12.343a8 8 0 0 1 11.314 0","M3.515 9.515c4.686 -4.687 12.284 -4.687 17 0"],
+            "world-www": ["M19.5 7a9 9 0 0 0 -7.5 -4a8.991 8.991 0 0 0 -7.484 4","M11.5 3a16.989 16.989 0 0 0 -1.826 4","M12.5 3a16.989 16.989 0 0 1 1.828 4","M19.5 17a9 9 0 0 1 -7.5 4a8.991 8.991 0 0 1 -7.484 -4","M11.5 21a16.989 16.989 0 0 1 -1.826 -4","M12.5 21a16.989 16.989 0 0 0 1.828 -4","M2 10l1 4l1.5 -4l1.5 4l1 -4","M17 10l1 4l1.5 -4l1.5 4l1 -4","M9.5 10l1 4l1.5 -4l1.5 4l1 -4"],
+        };
+        // <</nt-widget-icons>>
+        var m = MAP[type] || MAP['server'];
+        var ds = DS[m.ti] || DS['server'] || [];
+        var paths = '';
+        for (var i = 0; i < ds.length; i++) { paths += '<path d="' + ds[i] + '"/>'; }
+        // Das 24x24-Grid zentriert (translate(-12,-12)) und skaliert; der Aufrufer
+        // (_makeSvgNode) wickelt es bereits in translate(24,24).
+        return '<g transform="scale(0.72) translate(-12,-12)" fill="none" stroke="'
+            + m.c + '" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round">'
+            + paths + '</g>';
     }
 
     // Knoten-Bild fuer eine kleine Widget-Tile: weisse Scheibe + Severity-Ring

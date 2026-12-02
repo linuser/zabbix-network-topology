@@ -12,6 +12,7 @@ import { hideMinimap } from './minimap.js';
 import { loadNotes } from './storage.js';
 import { t } from './i18n.js';
 import { TYPE_ICON } from './icons.js';
+import { NT_ICON_DS } from './nt-icons.js';
 
 // Kategorien fuer NICHT-ITler: Firewall/Router/Switch/Wireless sind fuer einen
 // Laien alles "Netzwerk" — darum EIN Bucket statt vier. Fuenf verstaendliche
@@ -59,12 +60,13 @@ function mgmtSevStyle(sev) {
     return { color: MGMT_BUCKET_COLOR[b], label: t(MGMT_BUCKET_KEY[b]) };
 }
 
-// Kleines Typ-Icon (dieselben Pfade wie auf der Karte, icons.js) als SVG-DOM —
-// bewusst KEIN innerHTML (no-unsanitized), per createElementNS gebaut.
+// Kleines Typ-Icon (dieselben Tabler-Glyphen wie auf der Karte: TYPE_ICON gibt
+// den Namen, NT_ICON_DS die d-Pfade im 24x24-Grid). Bewusst KEIN innerHTML
+// (no-unsanitized), per createElementNS gebaut — ein <path> je d.
 function mgmtTypeIcon(type, color) {
     const NS = 'http://www.w3.org/2000/svg';
     const svg = document.createElementNS(NS, 'svg');
-    svg.setAttribute('viewBox', '-16 -16 32 32');
+    svg.setAttribute('viewBox', '0 0 24 24');
     svg.setAttribute('width', '20');
     svg.setAttribute('height', '20');
     svg.setAttribute('fill', 'none');
@@ -73,9 +75,12 @@ function mgmtTypeIcon(type, color) {
     svg.setAttribute('stroke-linecap', 'round');
     svg.setAttribute('stroke-linejoin', 'round');
     svg.style.flexShrink = '0';
-    const path = document.createElementNS(NS, 'path');
-    path.setAttribute('d', TYPE_ICON[type] || TYPE_ICON.server);
-    svg.appendChild(path);
+    const ds = NT_ICON_DS[TYPE_ICON[type] || 'server'] || NT_ICON_DS.server;
+    for (let i = 0; i < ds.length; i++) {
+        const path = document.createElementNS(NS, 'path');
+        path.setAttribute('d', ds[i]);
+        svg.appendChild(path);
+    }
     return svg;
 }
 
