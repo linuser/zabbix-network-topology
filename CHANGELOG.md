@@ -2,6 +2,17 @@
 
 Changes since the first public release. Versioning: MAJOR.MINOR.PATCH.
 
+## v5.6.36 — 2026-12-03
+
+### Fixed
+
+- **The switch-stack "×N" badge now actually renders on the map.** 5.6.35 added
+  the badge, and the backend did compute the stack data per node, but the
+  client-side node builder dropped the `stack` field when mapping the backend
+  node onto the Cytoscape node — so `icons.js` never saw it and drew no badge.
+  The field is now carried through. (No instance had a stacked switch to test
+  with at 5.6.35, so the gap only surfaced against a real device.)
+
 ## v5.6.35 — 2026-12-02
 
 ### Added

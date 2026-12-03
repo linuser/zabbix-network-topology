@@ -283,6 +283,12 @@ export function buildNodeElements(nodes, perfMode) {
             // VLANs, auf denen dieses Geraet liegt (NT VLAN by SNMP): [{id,name}]
             // fuer den VLAN-Waehler/Filter; null, wo kein nt.vlan.walk vorliegt.
             vlans: (n.vlans && n.vlans.length) ? n.vlans : null,
+            // Switch-Stack (NT Switch Stack by SNMP): {members, failed|null} fuer
+            // das "×N"-Badge (icons.js) und die Detail-Panel-Zeile; null, wo der
+            // Host kein Stack ist. Fehlte bis 5.6.36 hier — das Backend lieferte
+            // stack, aber die Whitelist liess es fallen, also zeichnete die Karte
+            // nie ein Badge (erst beim echten Gerät aufgefallen).
+            stack:        n.stack || null,
             // Custom-Links aus nt:link-Tags (Kontextmenü)
             links:        n.links || [],
             // SLA-Relevanz: haengt ein aktives Problem an einem Zabbix-Service?
