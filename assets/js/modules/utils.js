@@ -70,6 +70,51 @@ export function refreshIntervallMs(knotenzahl) {
     return (knotenzahl || 0) >= REFRESH_GROSS_AB ? 120000 : 30000;
 }
 
+// Struktur-Signatur einer Topologie-Payload: sortierte Knoten-IDs +
+// richtungsunabhaengige Endpunkt-Paare (Review 5.6.40, P2-a). Der Auto-Refresh
+// vergleicht die eingehende Payload dagegen und rendert im Nicht-Gruppenmodus
+// nur bei ECHTER Strukturaenderung voll neu, sonst reicht der billige
+// In-Place-Update. Bewusst DATEN gegen DATEN, nicht gegen den cy-Graphen: der
+// traegt synthetische Overlay-Kanten (Trunk, ml_, FDB), die in data.edges nicht
+// vorkommen und sonst jeden Refresh als Aenderung fehldeuten wuerden. Richtungs-
+// unabhaengig, weil die Kantenidentitaet das ungeordnete Hostpaar ist. Rein
+// (hier in utils.js statt render-tech.js), damit das Frontend-Gate es ohne
+// Cytoscape/DOM importieren und testen kann.
+export function structSig(nodes, edges) {
+    const ns = (nodes || []).map(function(n) { return String(n.id); }).sort().join(',');
+    const es = (edges || []).map(function(e) {
+        const ends = edgeEnds(e);
+        const a = ends[0], b = ends[1];
+        return a < b ? a + '|' + b : b + '|' + a;
+    }).sort().join(';');
+    return ns + '#' + es;
+}
+
+// Kanten-Endpunkte: mal {source,target} (Cytoscape), mal {from,to} (Backend).
+// EIN Ort fuer diese Normalisierung — die Spielart stand frueher an einem
+// halben Dutzend Stellen (structSig, incident-mode, focus-mode, failure-compare)
+// jeweils neu hingeschrieben. Gibt immer [sourceId, targetId] als Strings.
+export function edgeEnds(e) {
+    const s = e.source != null ? e.source : (e.from != null ? e.from : '');
+    const t = e.target != null ? e.target : (e.to != null ? e.to : '');
+    return [String(s), String(t)];
+}
+
+// Array / Set / Objekt-Keys -> { id: true }. Erwartet IDs (Strings), NICHT eine
+// rohe Cytoscape-Collection — die liefert aus forEach Node-OBJEKTE, die hier zu
+// Muell-Schluesseln wuerden; Aufrufer bilden vorher mit .map(n => n.id()) ab.
+// (Genau dieser Fehler machte den Ausfallvergleich einmal wirkungslos.)
+export function toIdSet(x) {
+    const s = {};
+    if (!x) return s;
+    if (typeof x.forEach === 'function' && !Array.isArray(x)) {
+        x.forEach(function(v) { s[String(v)] = true; });
+        return s;
+    }
+    (Array.isArray(x) ? x : Object.keys(x)).forEach(function(v) { s[String(v)] = true; });
+    return s;
+}
+
 /** "30s" oder "2m" — was in der Aufschrift steht. */
 export function refreshLabel(knotenzahl) {
     const ms = refreshIntervallMs(knotenzahl);

@@ -143,6 +143,72 @@ export function buildCytoscapeStyle(dark, knotenzahl, sizeFactor) {
             'width': 1.5, 'line-color': '#94a3b8', 'line-style': 'dashed',
             'line-dash-pattern': [4, 8], 'opacity': 0.55, 'color': '#ef4444', 'font-weight': '600',
         }},
+        // FDB-abgeleitete Kante (build-elements kind="fdb"): Switch-zu-Switch
+        // aus der Forwarding-Database, wo LLDP/CDP schweigt — GESCHAETZT, nicht
+        // gemessen. Deshalb bewusst zurueckhaltend: duenn, indigo, lang
+        // gestrichelt, halbtransparent, kein Pfeil (ungerichtet). Klar
+        // abgesetzt von gruenem LLDP, violettem hosts und blauem Internet. Die
+        // Portlabels bleiben (source-/target-text-offset wie bei physischen
+        // Kanten), nur die tLabel-Traffic-Box entfaellt.
+        { selector: 'edge[kind = "fdb"]', style: {
+            'width': 2, 'line-color': dark ? '#818cf8' : '#6366f1',
+            'line-style': 'dashed', 'line-dash-pattern': [8, 4], 'opacity': 0.7,
+            'curve-style': 'unbundled-bezier', 'target-arrow-shape': 'none',
+            'label': '', 'source-text-offset': 26, 'target-text-offset': 26,
+        }},
+        // Einseitig abgeleitet: nur eine Seite hat den anderen allein gesehen.
+        // Schwaecheres Signal -> blasser und GEPUNKTET statt gestrichelt, duenner.
+        // Als KLASSEN-Regel (build-elements setzt classes:'fdb-oneside'): hoehere
+        // Spezifitaet als der kind="fdb"-Attribut-Selektor, ueberschreibt ihn
+        // zuverlaessig. 'dotted' braucht keine dash-pattern.
+        { selector: 'edge.fdb-oneside', style: {
+            'width': 1.5, 'line-style': 'dotted', 'opacity': 0.5,
+        }},
+        // OSPF-abgeleitete L3-Kante (build-elements kind="ospf"): eine
+        // GEMESSENE Router-Nachbarschaft ueber Firewall/Tunnel/Standort, wo es
+        // kein Kabel (L2) gibt. Teal, laenger gestrichelt als FDB, kein Pfeil
+        // (ungerichtet), kein Portlabel (OSPF kennt keine Ports). Teal ist klar
+        // abgesetzt von gruenem LLDP, violettem hosts, blauem Internet und
+        // indigo FDB.
+        { selector: 'edge[kind = "ospf"]', style: {
+            'width': 2, 'line-color': dark ? '#2dd4bf' : '#0d9488',
+            'line-style': 'dashed', 'line-dash-pattern': [10, 6], 'opacity': 0.75,
+            'curve-style': 'unbundled-bezier', 'target-arrow-shape': 'none',
+            'label': '',
+        }},
+        // Einseitig: nur ein Router meldet den Nachbarn (der andere faehrt das
+        // Item nicht). Schwaecheres Signal -> blasser, gepunktet, duenner.
+        { selector: 'edge.ospf-oneside', style: {
+            'width': 1.5, 'line-style': 'dotted', 'opacity': 0.55,
+        }},
+        // BGP-abgeleitete L3-Kante (build-elements kind="bgp"): die Raender der
+        // Routing-Welt (iBGP/eBGP). Amber/orange — klar abgesetzt von teal OSPF,
+        // gruenem LLDP, indigo FDB. Gestrichelt, kein Pfeil, kein Portlabel.
+        { selector: 'edge[kind = "bgp"]', style: {
+            'width': 2, 'line-color': dark ? '#f59e0b' : '#d97706',
+            'line-style': 'dashed', 'line-dash-pattern': [10, 6], 'opacity': 0.75,
+            'curve-style': 'unbundled-bezier', 'target-arrow-shape': 'none',
+            'label': '',
+        }},
+        // Einseitig (nur ein Ende meldet die Session) -> blasser, gepunktet.
+        { selector: 'edge.bgp-oneside', style: {
+            'width': 1.5, 'line-style': 'dotted', 'opacity': 0.55,
+        }},
+        // IP/ARP-abgeleitete L3-Kante (build-elements kind="ip"): der letzte
+        // Rueckfall, wo kein Protokoll laeuft. Rose/pink — abgesetzt von teal
+        // OSPF, amber BGP, gruenem LLDP, indigo FDB, blauem Internet. Als
+        // schwaechstes der typisierten Signale bewusst zurueckhaltend
+        // (duenner, etwas blasser als OSPF/BGP). Gestrichelt, kein Pfeil.
+        { selector: 'edge[kind = "ip"]', style: {
+            'width': 1.5, 'line-color': dark ? '#f472b6' : '#db2777',
+            'line-style': 'dashed', 'line-dash-pattern': [8, 6], 'opacity': 0.65,
+            'curve-style': 'unbundled-bezier', 'target-arrow-shape': 'none',
+            'label': '',
+        }},
+        // Einseitig (nur ein Ende hat die ARP-Zuordnung) -> blasser, gepunktet.
+        { selector: 'edge.ip-oneside', style: {
+            'width': 1, 'line-style': 'dotted', 'opacity': 0.5,
+        }},
         { selector: 'edge[?_isInternetEdge]', style: {
             // Internet-Uplinks visuell als kräftige blaue Linie
             'width': 4, 'line-color': '#3b82f6', 'line-style': 'solid',
@@ -227,6 +293,36 @@ export function buildCytoscapeStyle(dark, knotenzahl, sizeFactor) {
             'underlay-color': dark ? '#f87171' : '#dc2626', 'underlay-opacity': 0.46,
             'underlay-padding': 7,
         }},
+        // SPOF-/Redundanz-Analyse (Toggle "SPOF"). Eigene Farbe (Orange),
+        // abgegrenzt von den Ring-Farben, und wie diese ein underlay-Halo statt
+        // eigener Linien-/Severity-Farbe. KEIN Fehlerzustand, sondern "kein
+        // Backup" — darum Orange (Warnung), nicht Rot (Disaster).
+        //   Bruecken-Kante: Link ohne Alternativpfad.
+        { selector: 'edge.nt-spof-edge', style: {
+            'underlay-color': dark ? '#fb923c' : '#ea580c', 'underlay-opacity': 0.42,
+            'underlay-padding': 6,
+        }},
+        //   Articulation-Knoten: Ausfall zerteilt das Netz. Halo hinter dem
+        //   Knoten, der Severity-Ring (bgImage) bleibt sichtbar.
+        { selector: 'node.nt-spof-node', style: {
+            'underlay-color': dark ? '#fb923c' : '#ea580c', 'underlay-opacity': 0.4,
+            'underlay-padding': 7,
+        }},
+        // Node-Resilience-Ampel (Toggle "Resilience"). Halo hinter dem Knoten,
+        // der Severity-Ring bleibt sichtbar. Ampel gruen/amber/rot: HAT Redundanz /
+        // einfach angebunden / Engpass. Eigene Achse — keine Severity-Aussage.
+        { selector: 'node.nt-resil-good', style: {
+            'underlay-color': dark ? '#22c55e' : '#16a34a', 'underlay-opacity': 0.34,
+            'underlay-padding': 7,
+        }},
+        { selector: 'node.nt-resil-single', style: {
+            'underlay-color': dark ? '#f59e0b' : '#d97706', 'underlay-opacity': 0.38,
+            'underlay-padding': 7,
+        }},
+        { selector: 'node.nt-resil-choke', style: {
+            'underlay-color': dark ? '#ef4444' : '#dc2626', 'underlay-opacity': 0.42,
+            'underlay-padding': 7,
+        }},
         // Soll/Ist-Overlay: eine ERWARTETE Verbindung (nt:expect), die NICHT
         // gemessen wird — rot gestrichelt zwischen den beiden Hosts, mit Label.
         // Eine GEZEICHNETE Kante (kein Halo), weil die Verbindung real fehlt;
@@ -261,6 +357,26 @@ export function buildCytoscapeStyle(dark, knotenzahl, sizeFactor) {
             'width': 1.5, 'line-color': dark ? '#64748b' : '#94a3b8',
             'line-style': 'dashed', 'line-dash-pattern': [2, 5],
             'opacity': 0.45, 'curve-style': 'straight',
+            'label': '', 'source-text-offset': 0, 'target-text-offset': 0,
+        }},
+        // Zeitreise: NEU seit dem gewaehlten Zeitpunkt T. Wie _isFreshEdge eine
+        // Glorie (underlay), keine eigene Linienfarbe — die Kante zeigt weiter
+        // Traffic/Zustand und faellt zusaetzlich auf. Cyan statt gruen, damit
+        // "neu seit T" (Historie) von "frisch gesehen" (Live-Diff) unterscheidbar
+        // bleibt.
+        { selector: 'edge[?_isHistNew]', style: {
+            'underlay-color': dark ? '#22d3ee' : '#0891b2', 'underlay-opacity': 0.3,
+            'underlay-padding': 5,
+        }},
+        // Zeitreise: zum Zeitpunkt T vorhanden, jetzt WEG. Eine gezeichnete
+        // (injizierte) Linie, kein Halo — die Verbindung ist real nicht da.
+        // Violett gestrichelt: in keinem anderen Kantenstil benutzt, liest sich
+        // als "historisch/entfernt" und kollidiert nicht mit stale (amber
+        // punktiert), ghost (slate gestrichelt) oder expected (rot gestrichelt).
+        { selector: 'edge[?_isHistGone]', style: {
+            'width': 2, 'line-color': dark ? '#a78bfa' : '#8b5cf6',
+            'line-style': 'dashed', 'line-dash-pattern': [6, 4],
+            'opacity': dark ? 0.7 : 0.6, 'curve-style': 'straight',
             'label': '', 'source-text-offset': 0, 'target-text-offset': 0,
         }},
         // UniFi-Funkverbindung (Client<->AP, AP<->AP-Mesh): cyan, gepunktet.
@@ -382,6 +498,64 @@ export function buildCytoscapeStyle(dark, knotenzahl, sizeFactor) {
         }},
         { selector: 'node.nt-rc-victim', style: {
             'overlay-color': '#f59e0b', 'overlay-padding': 7, 'overlay-opacity': 0.35,
+        }},
+        // Stoerungskarte (incident-mode.js): eine einzelne Stoerung isolieren.
+        // Gesunde Zweige werden abgedunkelt (nicht ausgeblendet — Orientierung
+        // bleibt), Kanten staerker als Knoten, dieselbe Staffelung wie
+        // nt-vlan-off und der Pfad-Highlight.
+        { selector: 'node.nt-incident-dim', style: { 'opacity': 0.12 }},
+        { selector: 'edge.nt-incident-dim', style: { 'opacity': 0.05 }},
+        // Der noch lebende Uplink-Pfad von der Ursache nach oben — kraeftige
+        // Linie + Knotenring, damit "hier geht es noch raus" sofort lesbar ist.
+        { selector: 'edge.nt-incident-uplink', style: {
+            'line-color': '#2563eb', 'width': px(5), 'opacity': 1,
+            'target-arrow-shape': 'none', 'z-index': 50,
+        }},
+        { selector: 'node.nt-incident-uplink', style: {
+            'overlay-color': '#2563eb', 'overlay-padding': 7, 'overlay-opacity': 0.3,
+        }},
+
+        // ── Ausfallvergleich (failure-compare.js) ──────────────────────────
+        // Der verdaechtige Kandidat: Knoten rot umrandet, oder die Kante rot
+        // + dick (ein gekapptes Kabel als beste Erklaerung).
+        { selector: 'node.nt-fc-suspect', style: {
+            'overlay-color': '#dc2626', 'overlay-padding': 9, 'overlay-opacity': 0.35,
+        }},
+        { selector: 'edge.nt-fc-suspect', style: {
+            'line-color': '#dc2626', 'width': px(5), 'opacity': 1, 'z-index': 55,
+        }},
+        // Richtig erklaerte Ausfaelle (erwartet & beobachtet down) — amber.
+        { selector: 'node.nt-fc-matched', style: {
+            'overlay-color': '#ea580c', 'overlay-padding': 6, 'overlay-opacity': 0.3,
+        }},
+        // Gegenbeleg: erwartet down, aber lebt noch (Ueber-Treffer) — violett.
+        { selector: 'node.nt-fc-extra', style: {
+            'overlay-color': '#7c3aed', 'overlay-padding': 6, 'overlay-opacity': 0.3,
+        }},
+        // Beobachtet down, aber unerklaert (Unter-Treffer) — pink, ein Loch in
+        // der Erklaerung, das offen bleibt.
+        { selector: 'node.nt-fc-missing', style: {
+            'overlay-color': '#db2777', 'overlay-padding': 6, 'overlay-opacity': 0.3,
+        }},
+        // Naechster Pruefpunkt: wo sich die beiden besten Erklaerungen
+        // unterscheiden — blau, "hier messen, um zu entscheiden".
+        { selector: 'node.nt-fc-check', style: {
+            'overlay-color': '#2563eb', 'overlay-padding': 6, 'overlay-opacity': 0.28,
+        }},
+        { selector: 'node.nt-fc-dim', style: { 'opacity': 0.12 }},
+        { selector: 'edge.nt-fc-dim', style: { 'opacity': 0.05 }},
+
+        // ── Proxy-Perspektive (proxy-view.js) ──────────────────────────────
+        // Tint je Mess-Richtung (stabile Farbe aus data(_pvColor)) — gleiche
+        // Farbe = gleicher Proxy = derselbe Standort.
+        { selector: 'node.nt-pv-tint', style: {
+            'overlay-color': 'data(_pvColor)', 'overlay-padding': 7, 'overlay-opacity': 0.28,
+        }},
+        // Blinder Fleck: Host hinter einem offline-Proxy. Kraeftiger roter Ring
+        // + gestrichelte Umrandung, gewinnt ueber den Tint (danach definiert).
+        { selector: 'node.nt-pv-blind', style: {
+            'overlay-color': '#dc2626', 'overlay-padding': 8, 'overlay-opacity': 0.5,
+            'border-color': '#dc2626', 'border-width': px(3), 'border-style': 'dashed',
         }},
     ];
 }

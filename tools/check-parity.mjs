@@ -327,6 +327,53 @@ else {
     }
 }
 
+// ── 4. Uplink-Root-Typen (JS whatif.js ↔ PHP RootCauseResolver) ─────────────
+//
+// Die Root-Cause-Logik gibt es bewusst zweimal: whatif.js/root-cause.js fuer
+// die Kartenhervorhebung, topology/RootCauseResolver.php fuer die externe API
+// (die kann den ES-Modul-Code nicht importieren). Confidence/Reason berechnet
+// nur die PHP-Seite — da gibt es nichts zu vergleichen. Was aber auf BEIDEN
+// Seiten gleich sein muss, ist die Uplink-Referenz: die Geraetetypen, die als
+// Wurzel des Netzes gelten (Internet-Wolke, dann Firewall/Router, dann
+// Hoechstgrad-Rueckfall). Driftet die Typmenge — jemand nimmt 'gateway' nur in
+// whatif.js dazu —, benennt die API einen anderen Verursacher als die Karte
+// hervorhebt, ohne dass ein Test rot wird. Genau diese Menge wird hier verglichen.
+
+console.log('\nUplink-Root-Typen (Root-Cause JS ↔ PHP)');
+
+/** Typmenge rechts von === 'x' auf Zeilen, die die Firewall/Router-Heuristik tragen. */
+function uplinkRootTypes(src) {
+    const types = new Set();
+    for (const line of src.split('\n')) {
+        if (!/===\s*['"]firewall['"]/.test(line) && !/===\s*['"]router['"]/.test(line)) {
+            continue;                       // nur die Vergleichszeile, keine Kommentare/Docblocks
+        }
+        const re = /(?:===|==)\s*['"]([a-z_]+)['"]/g;
+        let m;
+        while ((m = re.exec(line)) !== null) types.add(m[1]);
+    }
+    return types;
+}
+
+const rcJs  = uplinkRootTypes(read('assets/js/modules/whatif.js'));
+const rcPhp = uplinkRootTypes(read('topology/RootCauseResolver.php'));
+
+if (!rcJs || rcJs.size === 0) {
+    fail('Uplink-Root-Typen in whatif.js nicht gefunden — findRoots umgebaut? Dann dieses Skript nachziehen.');
+}
+else if (!rcPhp || rcPhp.size === 0) {
+    fail('Uplink-Root-Typen in RootCauseResolver.php nicht gefunden — Heuristik umgebaut? Dann dieses Skript nachziehen.');
+}
+else {
+    const nurJs  = [...rcJs].filter((k) => !rcPhp.has(k));
+    const nurPhp = [...rcPhp].filter((k) => !rcJs.has(k));
+    if (nurJs.length)  fail(`Uplink-Typ nur in JS (Karte), nicht in der API: ${nurJs.join(', ')}`);
+    if (nurPhp.length) fail(`Uplink-Typ nur in PHP (API), nicht auf der Karte: ${nurPhp.join(', ')}`);
+    if (!nurJs.length && !nurPhp.length) {
+        pass(`Uplink-Root-Typen identisch (${[...rcJs].sort().join(', ')})`);
+    }
+}
+
 // ── Ergebnis ────────────────────────────────────────────────────────────────
 
 console.log('');

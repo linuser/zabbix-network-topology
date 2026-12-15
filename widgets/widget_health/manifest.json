@@ -8,7 +8,7 @@
     "author": "PlaNet Fox | Alexander Fox",
     "description": "Dashboard widget: topology health score per host group. Requires the main module (network_topology) — uses its network.topology.data action.",
     "actions": {
-        "widget.network.topology.health.view": {
+        "widget.network_topology_health_widget.view": {
             "class": "WidgetView"
         }
     },

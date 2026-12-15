@@ -15,6 +15,10 @@ zabbix_export:
           nt.topo.changes       number of new + vanished LLDP/CDP edges
                                 since the last poll
           nt.topo.changes.text  human-readable list ("+ A <-> B; - C <-> D")
+          nt.topo.snapshot      compact full edge snapshot (gzip+base64), the
+                                persistence behind the module's topology
+                                time-travel. Optional - only needed for the
+                                history slider's topology layer.
 
         The trigger fires on changes > 0 and recovers on the next 0 poll,
         so every re-cabling becomes an event of its own.
@@ -44,3 +48,17 @@ zabbix_export:
           history: 31d
           trends: '0'
           description: 'Human-readable list of the changes ("+ A <-> B; - C <-> D"), "-" if none.'
+        - uuid: 0606d2948e3249828353515761fbe777
+          name: 'NT: Topology snapshot (history)'
+          type: TRAP
+          key: nt.topo.snapshot
+          value_type: TEXT
+          history: 30d
+          trends: '0'
+          description: |
+            Compact full edge snapshot, gzip+base64 with an "ntsnap1:" version
+            marker. Pushed by tools/topo-change-sender.sh; read back by the
+            module's time-travel (network.topology.toposnap) to diff a past
+            topology against now. History retention here = how far back the
+            slider can travel. Optional - leave the item off to disable the
+            topology history layer.

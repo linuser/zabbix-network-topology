@@ -8,7 +8,7 @@
     "author": "PlaNet Fox | Alexander Fox",
     "description": "Dashboard widget: one item pattern pivoted across all hosts of the selected groups — hosts as rows, matching item keys as columns. Requires the main module (network_topology) — uses its network.topology.items action.",
     "actions": {
-        "widget.network.topology.items.view": {
+        "widget.network_topology_items_widget.view": {
             "class": "WidgetView"
         }
     },

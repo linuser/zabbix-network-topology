@@ -23,11 +23,24 @@ import { NT_LLDP_KEY, NT_WEATHERMAP_KEY, NT_LINKQUALITY_KEY, NT_GROUP_VIEW_KEY, 
          loadLayout, saveLayout,
          loadNodeSize, saveNodeSize, nextNodeSize, nodeSizeFactor,
          loadRings, saveRings, loadExpected, saveExpected,
+         loadSpof, saveSpof,
+         loadResilience, saveResilience,
+         loadFailureCompare, saveFailureCompare,
+         loadProxyView, saveProxyView,
+         loadFdb, saveFdb,
+         loadOspf, saveOspf,
+         loadBgp, saveBgp,
+         loadIp, saveIp,
          loadVlanFilter, saveVlanFilter,
          loadTapholdMs, saveTapholdMs } from './storage.js';
 import { buildCytoscapeStyle } from './render-tech-style.js';
 import { refreshKpi } from './kpi.js';
 import { applyRings, clearRings } from './rings.js';
+import { applySpof, clearSpof } from './spof.js';
+import { applyResilience, clearResilience } from './resilience.js';
+import { showFailureCompare, clearFailureCompare } from './failure-compare.js';
+import { applyProxyView, clearProxyView } from './proxy-view.js';
+import { refreshDetail } from './detail-panel.js';
 import { applyExpected, clearExpected } from './expected-links.js';
 import { collectVlans, applyVlanFilter, clearVlanFilter } from './vlan-filter.js';
 import { resetHighlight } from './highlight.js';
@@ -43,6 +56,7 @@ import { allLinksOn, setAllLinks, applyBundleView } from './parallel-links.js';
 import { collapseLeaves, expandLeaves, isCollapsed, collapseLabel,
          setCollapsePref, onCollapseChanged } from './collapse-leaves.js';
 import { isRootCauseActive, clearRootCause, toggleRootCause } from './root-cause.js';
+import { isIncidentActive, clearIncident } from './incident-mode.js';
 import { t } from './i18n.js';
 import { nticon } from './nt-icons.js';
 import { toast } from './toast.js';
@@ -851,6 +865,84 @@ export function setupToolbar(cy, wrap, nodes, groupNames, isDark, useLayout) {
         refreshKpi();
     });
 
+    // SPOF-/Redundanz-Analyse: Articulation Points (Knoten, deren Ausfall das
+    // Netz zerteilt) und Bruecken (Links ohne Alternativpfad) als underlay-Halo
+    // markieren. Komplement zu den Ringen, selber Weg: kein Re-Render, nur
+    // Styling vorhandener Elemente + KPI-Zeile.
+    const bSpof = mkbtn('nt-btn-spof', '', null);
+    const _setSpofLabel = function() {
+        const on = loadSpof();
+        bSpof.textContent = t('toolbar.spof', { state: t('toolbar.spof.' + (on ? 'on' : 'off')) });
+        bSpof.style.opacity = on ? '1' : '0.5';
+        bSpof.title = t('toolbar.spof.tip');
+    };
+    _setSpofLabel();
+    bSpof.addEventListener('click', function() {
+        const on = !loadSpof();
+        saveSpof(on);
+        _setSpofLabel();
+        if (on) applySpof(window._ntCy); else clearSpof(window._ntCy);
+        refreshKpi();
+        refreshDetail();
+    });
+
+    // Node-Resilience-Ampel: fasst SPOF + Ring + Uplink + Stack je Geraet zu
+    // gruen/amber/rot zusammen. Eigenstaendiger Toggle (rechnet SPOF/Ringe
+    // selbst), gleicher Weg wie SPOF: kein Re-Render, nur Knoten-Styling + KPI.
+    const bResil = mkbtn('nt-btn-resil', '', null);
+    const _setResilLabel = function() {
+        const on = loadResilience();
+        bResil.textContent = t('toolbar.resil', { state: t('toolbar.resil.' + (on ? 'on' : 'off')) });
+        bResil.style.opacity = on ? '1' : '0.5';
+        bResil.title = t('toolbar.resil.tip');
+    };
+    _setResilLabel();
+    bResil.addEventListener('click', function() {
+        const on = !loadResilience();
+        saveResilience(on);
+        _setResilLabel();
+        if (on) applyResilience(window._ntCy); else clearResilience(window._ntCy);
+        refreshKpi();
+        refreshDetail();
+    });
+
+    // Ausfallvergleich: aus dem beobachteten Ausfallbild rueckwaerts die beste
+    // Einzel-Ausfall-Erklaerung. Analyse-Sicht wie SPOF/Resilience (kein
+    // Re-Render), aber sie dunkelt die Karte ab und setzt ein Banner.
+    const bFc = mkbtn('nt-btn-fc', '', null);
+    const _setFcLabel = function() {
+        const on = loadFailureCompare();
+        bFc.textContent = t('toolbar.fc', { state: t('toolbar.fc.' + (on ? 'on' : 'off')) });
+        bFc.style.opacity = on ? '1' : '0.5';
+        bFc.title = t('toolbar.fc.tip');
+    };
+    _setFcLabel();
+    bFc.addEventListener('click', function() {
+        const on = !loadFailureCompare();
+        saveFailureCompare(on);
+        _setFcLabel();
+        if (on) showFailureCompare(window._ntCy); else clearFailureCompare(window._ntCy);
+    });
+
+    // Proxy-Perspektive: Hosts nach Mess-Richtung einfaerben + blinde Flecken
+    // (Hosts hinter einem offline-Proxy) markieren. Analyse-Sicht wie SPOF/FC;
+    // kein Re-Render, nur Knoten-Styling + Banner.
+    const bPv = mkbtn('nt-btn-pv', '', null);
+    const _setPvLabel = function() {
+        const on = loadProxyView();
+        bPv.textContent = t('toolbar.pv', { state: t('toolbar.pv.' + (on ? 'on' : 'off')) });
+        bPv.style.opacity = on ? '1' : '0.5';
+        bPv.title = t('toolbar.pv.tip');
+    };
+    _setPvLabel();
+    bPv.addEventListener('click', function() {
+        const on = !loadProxyView();
+        saveProxyView(on);
+        _setPvLabel();
+        if (on) applyProxyView(window._ntCy); else clearProxyView(window._ntCy);
+        refreshDetail();
+    });
+
     // Soll/Ist-Toggle (nt:expect): erwartete gegen gemessene Verkabelung.
     const bExpected = mkbtn('nt-btn-expected', '', null);
     const _setExpectedLabel = function() {
@@ -866,6 +958,86 @@ export function setupToolbar(cy, wrap, nodes, groupNames, isDark, useLayout) {
         _setExpectedLabel();
         if (on) applyExpected(window._ntCy); else clearExpected(window._ntCy);
         refreshKpi();
+    });
+
+    // FDB-abgeleitete Nachbarschaft (nur wo LLDP/CDP schweigt). Anders als
+    // Rings/Expected ist das kein reines Styling: AUS sind die Kanten gar nicht
+    // im Graphen (Pfad/Root-Cause/What-if sehen sie nicht), AN kommen sie dazu.
+    // Deshalb — wie der Perf-Toggle — ein echter Re-Render statt cy-Styling.
+    const bFdb = mkbtn('nt-btn-fdb', '', null);
+    const _setFdbLabel = function() {
+        const on = loadFdb();
+        bFdb.textContent = t('toolbar.fdb', { state: t('toolbar.fdb.' + (on ? 'on' : 'off')) });
+        bFdb.style.opacity = on ? '1' : '0.5';
+        bFdb.title = t('toolbar.fdb.tip');
+    };
+    _setFdbLabel();
+    bFdb.addEventListener('click', function() {
+        saveFdb(!loadFdb());
+        _setFdbLabel();
+        const d = window._ntLastData || {};
+        if (d.nodes && d.nodes.length) {
+            _renderFn(wrap, d.nodes.slice(), (d.edges || []).slice(), d.url || '');
+        }
+    });
+
+    // OSPF-abgeleitete L3-Nachbarschaft (wo LLDP/CDP schweigt: Firewall, Tunnel,
+    // Standort). Wie FDB kein reines Styling — AUS sind die Kanten gar nicht im
+    // Graphen; deshalb echter Re-Render statt cy-Styling.
+    const bOspf = mkbtn('nt-btn-ospf', '', null);
+    const _setOspfLabel = function() {
+        const on = loadOspf();
+        bOspf.textContent = t('toolbar.ospf', { state: t('toolbar.ospf.' + (on ? 'on' : 'off')) });
+        bOspf.style.opacity = on ? '1' : '0.5';
+        bOspf.title = t('toolbar.ospf.tip');
+    };
+    _setOspfLabel();
+    bOspf.addEventListener('click', function() {
+        saveOspf(!loadOspf());
+        _setOspfLabel();
+        const d = window._ntLastData || {};
+        if (d.nodes && d.nodes.length) {
+            _renderFn(wrap, d.nodes.slice(), (d.edges || []).slice(), d.url || '');
+        }
+    });
+
+    // BGP-abgeleitete L3-Nachbarschaft (die Raender der Routing-Welt: iBGP +
+    // eBGP zum Provider). Zwilling des OSPF-Toggles — AUS = Kanten nicht im
+    // Graphen, deshalb echter Re-Render.
+    const bBgp = mkbtn('nt-btn-bgp', '', null);
+    const _setBgpLabel = function() {
+        const on = loadBgp();
+        bBgp.textContent = t('toolbar.bgp', { state: t('toolbar.bgp.' + (on ? 'on' : 'off')) });
+        bBgp.style.opacity = on ? '1' : '0.5';
+        bBgp.title = t('toolbar.bgp.tip');
+    };
+    _setBgpLabel();
+    bBgp.addEventListener('click', function() {
+        saveBgp(!loadBgp());
+        _setBgpLabel();
+        const d = window._ntLastData || {};
+        if (d.nodes && d.nodes.length) {
+            _renderFn(wrap, d.nodes.slice(), (d.edges || []).slice(), d.url || '');
+        }
+    });
+
+    // IP/ARP-Overlay (§71-Abschluss): L3-Nachbarschaft zwischen ueberwachten
+    // Hosts, wo kein Protokoll laeuft. Reiner Toggle wie BGP/OSPF.
+    const bIp = mkbtn('nt-btn-ip', '', null);
+    const _setIpLabel = function() {
+        const on = loadIp();
+        bIp.textContent = t('toolbar.ip', { state: t('toolbar.ip.' + (on ? 'on' : 'off')) });
+        bIp.style.opacity = on ? '1' : '0.5';
+        bIp.title = t('toolbar.ip.tip');
+    };
+    _setIpLabel();
+    bIp.addEventListener('click', function() {
+        saveIp(!loadIp());
+        _setIpLabel();
+        const d = window._ntLastData || {};
+        if (d.nodes && d.nodes.length) {
+            _renderFn(wrap, d.nodes.slice(), (d.edges || []).slice(), d.url || '');
+        }
     });
 
     // Color-scales editor: thresholds + colors of both scales, stored in
@@ -1011,6 +1183,7 @@ export function setupToolbar(cy, wrap, nodes, groupNames, isDark, useLayout) {
             if (cyRef && (isPathActive() || getPathStart())) { clearPathState(cyRef); return; }
             if (cyRef && isSimActive()) { clearSimulation(cyRef); return; }
             if (cyRef && isRootCauseActive()) { clearRootCause(cyRef); return; }
+            if (cyRef && isIncidentActive()) { clearIncident(cyRef); return; }
             if (cyRef && isFocusActive()) clearFocus();
         });
     }

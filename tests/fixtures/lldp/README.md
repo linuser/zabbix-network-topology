@@ -9,7 +9,7 @@ test runs in `npm run ci:test` (it globs `tests/*Test.php`); nothing to wire up.
 field) is documented at the top of `tests/LldpFixtureTest.php`. Minimum is
 `hosts`, `lldp_raw` and an `expect.edges` list.
 
-**Keep the data invented or anonymised.** Like `tools/devnet`, these fixtures
+**Keep the data invented or anonymised.** These fixtures
 ship in the repo (including the public mirror). Model them on a real walk's
 *shape*, but use invented host names, ports and MACs — never a capture from a
 customer network. The device report (since 5.3) gives you the shape to copy.

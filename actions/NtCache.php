@@ -45,8 +45,15 @@ final class NtCache {
      * Cache-Schema-Version. BUMPEN, sobald sich die Struktur eines gecachten
      * Payloads aendert — sonst bedient ein frisch deploytes Modul noch alte
      * Eintraege aus dem laufenden APCu.
+     *
+     * v1 -> v2 (Review 5.6.40, P1-a): die topo_baseline enthielt bis hierher
+     * FDB-abgeleitete Kanten. Nach dem Fix snapshotet respondData nur noch
+     * physische Kanten; eine alte Baseline MIT FDB wuerde beim ersten Vergleich
+     * jede FDB-Kante als "entfernt" melden (steht in der Baseline, fehlt im
+     * neuen Stand). Der Bump verwirft alle Alt-Eintraege, inkl. Baseline, und
+     * der erste Abruf nach dem Deploy startet sauber neu.
      */
-    private const SCHEMA = 'v1';
+    private const SCHEMA = 'v2';
 
     /** Laenge, ab der die Key-Bestandteile gehasht werden (APCu-Keys kurz halten). */
     private const MAX_TAIL = 120;

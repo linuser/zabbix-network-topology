@@ -17,6 +17,7 @@
 // hat, waere weg — also das, was den Export ueberhaupt lohnend macht.
 
 import { esc } from './utils.js';
+import { collectExportGraph } from './export-graph.js';
 
 /**
  * XML 1.0 erlaubt Tab, LF und CR, sonst KEINE Steuerzeichen unter 0x20 — und
@@ -88,19 +89,14 @@ const EDGE_KEYS = [
 export function buildGraphml(cy) {
     if (!cy) return null;
 
-    // '[!isGroup]' laesst die Gruppen-Aggregate weg: sie sind eine
-    // Darstellungsform dieser Karte, kein Geraet, und in einer
-    // Netzdokumentation waeren sie irrefuehrend.
-    //
-    // Ghost-Knoten bleiben ABSICHTLICH drin. Ein per LLDP gemeldeter Nachbar
-    // ohne Host in Zabbix ist trotzdem ein Geraet am Kabel — fuer eine
+    // Knoten (ohne Gruppen-Aggregate, Ghosts drin) und bereits gefilterte
+    // Kanten holt collectExportGraph — dieselbe Vorstufe wie beim Better-Maps-
+    // Export. Ghost-Knoten bleiben ABSICHTLICH drin: ein per LLDP gemeldeter
+    // Nachbar ohne Host in Zabbix ist trotzdem ein Geraet am Kabel — fuer eine
     // Dokumentation ist gerade er interessant, weil er dort fehlt. Damit das
     // Zielwerkzeug ihn unterscheiden kann, traegt jeder Knoten 'monitored'.
-    const nodes = cy.nodes('[!isGroup]');
-    if (!nodes.length) return null;
-
-    const drin = {};
-    nodes.forEach(function(n) { drin[n.id()] = true; });
+    const g = collectExportGraph(cy);
+    if (!g) return null;
 
     let out = '<?xml version="1.0" encoding="UTF-8"?>\n'
         + '<graphml xmlns="http://graphml.graphdrawing.org/xmlns"\n'
@@ -117,10 +113,9 @@ export function buildGraphml(cy) {
     // im Zielwerkzeug Pfeilspitzen erfinden, die es nicht gibt.
     out += '  <graph id="G" edgedefault="undirected">\n';
 
-    nodes.forEach(function(n) {
-        const d = n.data();
-        const p = n.position();
-        out += '    <node id="' + xmlText(n.id()) + '">\n'
+    g.nodes.forEach(function(nd) {
+        const d = nd.data;
+        out += '    <node id="' + xmlText(nd.id) + '">\n'
             + dataEl('n_label',    d.label)
             + dataEl('n_host',     d.host)
             + dataEl('n_ip',       d.ip)
@@ -128,18 +123,15 @@ export function buildGraphml(cy) {
             + dataEl('n_group',    d._primaryGroup)
             + dataEl('n_severity', d.severity)
             + dataEl('n_monitored', d._isGhost ? 'false' : 'true')
-            + dataEl('n_x', Number.isFinite(p.x) ? Math.round(p.x) : 0)
-            + dataEl('n_y', Number.isFinite(p.y) ? Math.round(p.y) : 0)
+            + dataEl('n_x', nd.x)
+            + dataEl('n_y', nd.y)
             + '    </node>\n';
     });
 
     let eIdx = 0;
-    cy.edges().forEach(function(ed) {
-        const sId = ed.source().id(), tId = ed.target().id();
-        // Kanten zu weggelassenen Knoten wuerden das Dokument ungueltig machen:
-        // GraphML verlangt, dass source und target vorher deklariert sind.
-        if (!drin[sId] || !drin[tId]) return;
-        const d = ed.data();
+    g.edges.forEach(function(e) {
+        const sId = e.source, tId = e.target;
+        const d = e.data;
         const proto = Array.isArray(d.src) && d.src.length
             ? d.src.join('+')
             : (String(d.id || '').indexOf('ml_') === 0 ? 'manual' : '');

@@ -367,6 +367,107 @@ check('#11: Member des sichtbaren Paars bleibt', isset($fv['10|20#i3']),   true)
 check('#11: Ghost-Endpunkt bleibt',              isset($fv['10|ghost_x']), true);
 check('#11: Host ohne Sichtbarkeit faellt raus', isset($fv['10|30']),      false);
 
+echo "\nKompaktform fuer die Persistenz (compact/expand)\n";
+
+// Die Historie speichert Snapshots in einem Text-Item mit begrenzter Groesse.
+// snapshot() traegt die Labels JE KANTE — in einem grossen Netz steht derselbe
+// Switch-Name dann an Dutzenden Kanten. compact() zieht die Labels einmal je
+// Host heraus; die Kante behaelt nur Ports/Index.
+$snapC = TopoDiff::snapshot([
+    $edge('h1', 'h2', 'Gi1/0/18', 'eth0'),
+    $edge('h1', 'h3', 'Te1/1', 'Te1/48'),
+], $label);
+$c = TopoDiff::compact($snapC);
+check('compact: Labels je Host entdoppelt',    $c['h'], ['h1'=>'SW01','h2'=>'AP-07','h3'=>'SW04']);
+check('compact: eine Kante je Schluessel',     array_keys($c['e']), ['h1|h2','h1|h3']);
+check('compact: Kante traegt nur Ports/Index', $c['e']['h1|h2'], ['Gi1/0/18','eth0','','']);
+
+// Hin und zurueck muss EXAKT den Snapshot ergeben — sonst vergleicht compare()
+// spaeter einen anders geformten Stand und meldet Phantom-Aenderungen.
+check('expand(compact(x)) == x', TopoDiff::expand($c), $snapC);
+
+// Der eigentliche Zweck: ein gespeicherter Stand T, zurueckgeholt, difft gegen
+// jetzt genauso wie der Original-Snapshot es taete.
+$spaeter = TopoDiff::snapshot([$edge('h1', 'h3', 'Te1/1', 'Te1/48')], $label);
+check('Diff auf expandiertem Stand == Diff auf Original',
+    TopoDiff::compare(TopoDiff::expand($c), $spaeter),
+    TopoDiff::compare($snapC, $spaeter));
+
+// Parallele Links (LAG) behalten ihre '#'-Member-Schluessel durch die Kompaktform.
+check('compact/expand erhaelt Member-Schluessel',
+    array_keys(TopoDiff::expand(TopoDiff::compact($sLag))), ['h1|h2#i1', 'h1|h2#i2']);
+
+// Ein Host, der zum Snapshot-Zeitpunkt schon weg war, hat kein Label in 'h' —
+// expand() laesst es leer statt zu raten (dasselbe Prinzip wie beim Altbestand).
+$fehlt = TopoDiff::expand(['h' => ['h1' => 'SW01'], 'e' => ['h1|h9' => ['p1', 'p2', '1', '2']]]);
+check('fehlendes Label -> leer, nicht geraten', $fehlt['h1|h9']['b'], '');
+check('vorhandenes Label -> gesetzt',           $fehlt['h1|h9']['a'], 'SW01');
+
+// ---------------------------------------------------------------------------
+// physicalOnly: FDB-Schaetzungen raus (Review 5.6.40, P1-a/P1-b).
+// Eine FDB-Kante ist eine Erreichbarkeits-Vermutung, kein Kabel. Sie darf nicht
+// in den physischen Diff, den Historie-Snapshot oder die Alarm-API.
+// ---------------------------------------------------------------------------
+echo "\nphysicalOnly\n";
+
+$lldp = ['from' => 'h1', 'to' => 'h2', 'ports' => ['h1' => 'Gi1/0/1', 'h2' => 'eth0']];
+$fdbMut = ['from' => 'h1', 'to' => 'h3', 'ports' => [], '_type' => 'fdb',
+           'src' => ['fdb'], 'confidence' => 'fdb-mutual'];
+$fdbOne = ['from' => 'h1', 'to' => 'h4', 'ports' => [], '_type' => 'fdb',
+           'src' => ['fdb'], 'confidence' => 'fdb-one-sided'];
+// Doppelter Boden: src:['fdb'], aber _type fehlt (defensiv).
+$fdbNoType = ['from' => 'h1', 'to' => 'h5', 'ports' => [], 'src' => ['fdb']];
+
+// OSPF/BGP sind Layer 3 (kein Kabel) -> ebenfalls raus aus dem physischen Diff.
+$ospf = ['from' => 'h1', 'to' => 'h6', 'ports' => [], '_type' => 'ospf',
+         'src' => ['ospf'], 'confidence' => 'ospf-mutual'];
+$ospfNoType = ['from' => 'h1', 'to' => 'h7', 'ports' => [], 'src' => ['ospf']];
+$bgp = ['from' => 'h1', 'to' => 'h8', 'ports' => [], '_type' => 'bgp',
+        'src' => ['bgp'], 'confidence' => 'bgp-mutual'];
+$bgpNoType = ['from' => 'h1', 'to' => 'h9', 'ports' => [], 'src' => ['bgp']];
+$ip = ['from' => 'h1', 'to' => 'h10', 'ports' => [], '_type' => 'ip',
+       'src' => ['ip'], 'confidence' => 'ip-mutual'];
+$ipNoType = ['from' => 'h1', 'to' => 'h11', 'ports' => [], 'src' => ['ip']];
+
+$phys = TopoDiff::physicalOnly([$lldp, $fdbMut, $fdbOne, $fdbNoType, $ospf, $ospfNoType, $bgp, $bgpNoType, $ip, $ipNoType]);
+check('physicalOnly behaelt genau die gemessene Kante', count($phys), 1);
+check('physicalOnly: die behaltene ist die LLDP-Kante',  $phys[0]['to'], 'h2');
+check('physicalOnly: OSPF-Kante (L3) ist raus',
+    TopoDiff::snapshot(TopoDiff::physicalOnly([$ospf]), $label), []);
+check('physicalOnly: OSPF ohne _type (src) ist raus',
+    TopoDiff::snapshot(TopoDiff::physicalOnly([$ospfNoType]), $label), []);
+check('physicalOnly: BGP-Kante (L3) ist raus',
+    TopoDiff::snapshot(TopoDiff::physicalOnly([$bgp]), $label), []);
+check('physicalOnly: BGP ohne _type (src) ist raus',
+    TopoDiff::snapshot(TopoDiff::physicalOnly([$bgpNoType]), $label), []);
+check('physicalOnly: IP/ARP-Kante (L3) ist raus',
+    TopoDiff::snapshot(TopoDiff::physicalOnly([$ip]), $label), []);
+check('physicalOnly: IP/ARP ohne _type (src) ist raus',
+    TopoDiff::snapshot(TopoDiff::physicalOnly([$ipNoType]), $label), []);
+
+// Eine reine FDB-Kante landet NIE im Snapshot -> kann nie "entfernt" melden,
+// auch nicht beim Auslaufen (der genannte Overlay-aus-Fall).
+check('FDB-Kante erzeugt leeren physischen Snapshot',
+    TopoDiff::snapshot(TopoDiff::physicalOnly([$fdbMut]), $label), []);
+
+// Quellenwechsel FDB -> LLDP fuer DASSELBE Paar: der Reviewer-Fall "Umstecken".
+// Vorher nur FDB (h1|h3), nachher echtes LLDP (h1|h3). Ueber physicalOnly darf
+// das KEIN 'moved' sein (es war physisch nie da), sondern schlicht 'added'.
+$vorherFdb = TopoDiff::snapshot(TopoDiff::physicalOnly(
+    [['from' => 'h1', 'to' => 'h3', 'ports' => [], '_type' => 'fdb', 'src' => ['fdb']]]), $label);
+$nachherLldp = TopoDiff::snapshot(TopoDiff::physicalOnly(
+    [$edge('h1', 'h3', 'Te1/1', 'Te1/48')]), $label);
+$wechsel = TopoDiff::compare($vorherFdb, $nachherLldp);
+check('FDB->LLDP ist added, nicht moved: 1 added',  count($wechsel['added']),  1);
+check('FDB->LLDP ist added, nicht moved: 0 moved',  count($wechsel['moved']),  0);
+check('FDB->LLDP ist added, nicht moved: 0 removed', count($wechsel['removed']), 0);
+
+// Gemischt: nur die FDB-Anteile fallen, die gemessene Verkabelung bleibt
+// seitenrichtig erhalten (kein Kollateralschaden am echten Diff).
+check('gemischter Stand: nur gemessenes Paar im Snapshot',
+    array_keys(TopoDiff::snapshot(TopoDiff::physicalOnly([$lldp, $fdbMut, $fdbOne]), $label)),
+    ['h1|h2']);
+
 echo "\n", $failures === 0
     ? "=== ALLE TESTS PASS ===\n"
     : "=== {$failures} TEST(S) FEHLGESCHLAGEN ===\n";

@@ -1247,9 +1247,35 @@ final class LldpEdgeBuilder {
             $port = $idx;
             if (preg_match('/^\d+\.(\d+)\.\d+$/', $idx, $pm)) {
                 $port = $pm[1];            // LLDP: Mitte = lokaler Port (unbewiesen)
-            } elseif (preg_match('/^(\d+)\.\d+$/', $idx, $pm)) {
-                $port = $pm[1];            // CDP: erster Teil = ifIndex (bewiesen)
-                $local_proven = true;
+            } elseif (preg_match('/^(\d+)\.(\d+)$/', $idx, $pm)) {
+                // Zweiteiliger Index — mehrdeutig. CDP: cdpCacheIfIndex.devIndex,
+                // erster Teil = ifIndex. LLDP ohne TimeMark: je nach Firmware
+                // port-FIRST (TP-Link JetStream #15: 25.1 -> lokaler Port 25)
+                // ODER port-LAST (BDCOM S2900 #36: <Zeilennr>.<lokalerPort>,
+                // 6.264 -> Port 264; die 6 ist nur ein 1..N-Zaehler, kein
+                // ifIndex). Die Position allein unterscheidet beide nicht, und
+                // bisher gewann immer die erste Komponente — auf BDCOM also die
+                // Zeilennummer, die zu keinem Interface aufloest ("Port 6").
+                // Verlaesslicher Diskriminator ist die lldpLocPortTable: welche
+                // Komponente DORT als lokaler Port steht, ist die echte. Nur fuer
+                // LLDP — CDP hat keine solche Tabelle und seine erste Komponente
+                // ist immer der ifIndex.
+                $a      = $pm[1];
+                $b      = $pm[2];
+                $loc    = $lldp_local[$rid] ?? [];
+                $is_cdp = stripos((string) $item['key_'], 'cdp') !== false;
+                if (!$is_cdp && isset($loc[$b]) && !isset($loc[$a])) {
+                    // port-LAST (#36): die zweite Komponente ist der lokale Port.
+                    // local_proven bleibt FALSE, damit der #31-Block unten ihn
+                    // ueber die eigenen Portnamen auf den echten ifIndex aufloest
+                    // (robust auch dort, wo lldpRemLocalPortNum != ifIndex ist).
+                    $port = $b;
+                } else {
+                    // port-FIRST: CDP, oder LLDP ohne Tabelle bzw. mit
+                    // port-first-Layout (#15). Erste Komponente = ifIndex.
+                    $port         = $a;
+                    $local_proven = true;
+                }
             }
             // Der ifIndex ist die Korrelationsgroesse — als ANZEIGE
             // taugt eine nackte "9" nichts, waehrend das Nachbar-Ende

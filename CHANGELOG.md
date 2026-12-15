@@ -2,6 +2,170 @@
 
 Changes since the first public release. Versioning: MAJOR.MINOR.PATCH.
 
+## v5.6.50 — 2026-12-15
+
+One rollup release bundling the work since 5.6.40. Headline: the map now builds
+neighbourhoods where LLDP/CDP stay silent. Everything below runs on Zabbix 7.0
+LTS, 7.4 and 8.0.
+
+### Added
+
+- **Neighbourhood beyond LLDP/CDP — four new, typed, opt-in edge sources.** Where
+  LLDP and CDP report nothing, the map now infers adjacency from: the **bridge
+  FDB** (switch-to-switch, even across an unmanaged switch; switch own-MACs only),
+  **OSPF** and **BGP** neighbours (from the OSPF/BGP4 MIBs; an unmonitored peer
+  becomes a ghost node, keyed per peer device — BGP labelled by AS, OSPF by area),
+  and **IP/ARP** (two monitored L3 devices on one subnet where no protocol runs —
+  firewall, NAS, appliance at the gateway; no ghosts). Each is a typed edge
+  (`src: ['fdb'|'ospf'|'bgp'|'ip']`) in the *same* graph with its own Layers
+  toggle — when off, the edge is never built, so weathermap/path-finding/root-
+  cause/what-if never see an inferred edge. Mutual (both-sides) edges draw firmly,
+  one-sided ones faintly; an inferred edge never displaces a real cable, and L3/FDB
+  estimates are kept out of the physical diff, the history snapshot and the alarm
+  API. Opt-in via new templates *NT FDB / OSPF / BGP by SNMP*; see
+  [docs/FDB-SETUP.md](docs/FDB-SETUP.md) and the setup guides beside it.
+- **Incident map — isolate one outage to its cause.** Clicking an affected host
+  dims the rest: the suspected trigger, the hosts behind it and the uplink path
+  stay bright, healthy branches fade.
+- **Failure comparison (reverse what-if).** Ranks which simulated single failure
+  best explains the observed up/down set, names the candidate and the next thing
+  to check, and shows honestly where data is missing for a clear answer.
+- **SPOF / redundancy finder + node-resilience traffic light.** Marks articulation
+  points (whose loss splits the network) and the chokepoints behind them.
+- **Proxy perspective + blind-spot alerting.** A vantage view makes a proxy outage
+  visible as a blind spot (its hosts unreachable from head office while fine on
+  site). The blind-host/-site counts can be pushed as Zabbix trapper metrics
+  (`nt.blind.*`) with a ready HIGH trigger — note this needs a **Super-admin**
+  sender (`proxy.get` is super-admin-only); see
+  [docs/BLIND-SPOT-SETUP.md](docs/BLIND-SPOT-SETUP.md).
+- **Alert recipients in the node detail panel — who was notified, and did it reach
+  anyone.** Plus a third state, "no one notified", for a High+ problem with zero
+  alerts. Recipient addresses are never fetched; failed-alert error text is masked
+  before display.
+- **External, session-authenticated topology API (schema v1).** Serves other tools
+  a per-host 1-hop slice (uplink → affected device → dependants) with a root-cause
+  hint and completeness metadata — read-only, rights-scoped, JSON. Includes edge
+  port labels and a per-node customer field (#38 §4).
+- **Export to Better Maps (Maps+).** The discovered topology as a snapshot in the
+  import format of [julien-penassou/zabbix-bettermap](https://github.com/julien-penassou/zabbix-bettermap):
+  nodes keep their position, LLDP cables come along as links, icons per type.
+- **MikroTik CRS/CSS recognised as switches** (the SNMP template name is device-
+  class neutral); MikroTik routers stay on the server fallback.
+- **Layers menu split** into "Link sources" and "Analysis overlays" so the growing
+  toggle list stays readable.
+- **Shared-layout file hand-off documented** (closes the "roles for shared layouts"
+  item); a subtle ZabFox mark added to the map footer colophon.
+
+### Fixed
+
+- **BGP ghost far-ends keyed per peer device, not per AS** — two border routers in
+  one AS no longer merge into one ghost.
+- **Typed L3/FDB edges keep their own colour under the traffic heatmap** (the inline
+  heatmap colouring no longer overrides them).
+- **Auto-refresh bound to the render lifecycle** — a port that fails between runs is
+  repainted on the next refresh, not only on a full re-render.
+- **LLDP port-last 2-part `lldpRemTable` index** resolved via the local port table
+  (#36).
+- **Proxy state follows Zabbix's own state**, not just `lastaccess`.
+- Host-visibility re-checked on the regular cache-hit path too; FDB adjacency host
+  keys cast to string (numeric-hostid TypeError); footer colophon theme-swap
+  (was invisible on its own background); plus review fixes across the topology API,
+  `ApiResponseBuilder`, and the time-travel diff.
+
+## v5.6.40 — 2026-12-09
+
+### Added
+
+- **Topology time-travel — the history slider now has a topology layer
+  (opt-in).** The live change diff (link appeared / vanished) was ephemeral: an
+  APCu baseline that a php-fpm restart wiped and that only ever held the last
+  state. Snapshots are now persisted to Zabbix history via a trapper item
+  (`nt.topo.snapshot`), so you can scrub the history slider to a past time **T**
+  and see, on the map, what links existed then but are gone now (drawn as muted
+  violet ghosts) and what is new since then (highlighted cyan), with a `+N −N ⇄N`
+  summary in the bar and snapshot ticks under the slider. The diff reuses the
+  tested `TopoDiff` logic; snapshots are stored compact (host labels deduped,
+  gzip+base64) with a 4000-edge cap and a `truncated` flag. The existing
+  `topo-change-sender.sh` cron feeds it with one extra `&snapshot=1` — no new
+  moving parts to install. Reading back re-checks every host against the viewing
+  user's permissions (`filterByVisible`), so the history can never surface a name
+  the live map would hide. New action `network.topology.toposnap`; new doc
+  [docs/TOPO-HISTORY-SETUP.md](docs/TOPO-HISTORY-SETUP.md). Covered by a
+  `ci:frontend` scenario (diff→edge mapping, idempotency, cleanup) and a
+  `TopoDiff` round-trip test (compact/expand).
+
+### Notes
+
+- Resolution equals the cron interval, and the feature pairs with a host-group
+  selection (like the severity slider) — host+hops focus mode has no topology
+  history yet.
+
+## v5.6.39 — 2026-12-08
+
+### Added
+
+- **New "Sites" tab — a location drill-down for MSPs.** Hosts are staffed by
+  their nested Zabbix host groups (`Customer/City/Role`), shown as a collapsible
+  tree with a deduplicated host count and worst-severity dot per level. The
+  deepest group level is split by device type (Switch/Router/AP/…), toggleable.
+  Picking a level lists its hosts on the right (type, IP, status); a crosshair
+  button jumps to the Technical tab with the map pre-filtered to that selection
+  (reusing the existing `group:`/`type:` search). Hosts with no nested group
+  land under "No location"; a host in several group paths appears under each but
+  counts once per subtree. Pure frontend — the data (`node.groups`, `node.type`)
+  was already there, so no backend, template, or SNMP change. The tree builder
+  is covered by a `ci:frontend` scenario (dedup, type level toggle, severity
+  propagation, no-location fallback).
+
+## v5.6.38 — 2026-12-08
+
+### Added
+
+- **Undo/Redo now covers the whole map edit, not just node positions.** Pinning
+  a node, adding or editing a note, and drawing a manual link are each their own
+  undo step: Ctrl/Cmd+Z takes them back, Ctrl/Cmd+Shift+Z (or Ctrl+Y) replays
+  them, alongside the existing drag/layout undo. The proven position logic is
+  untouched — the snapshot engine (`layout-history.js`) stays pure stack
+  mechanics and the orchestrator feeds the "extras" (pins, notes, links) in
+  through injected `read`/`apply`/`equal` callbacks. Three deliberate limits:
+  the restore is diff-based, so a position-only undo never triggers a pin, note,
+  or link write; links are reconciled only in the viewer's own writable layer,
+  so an undo never touches another user's shared map; and in focus mode the
+  changes are visual-only, not persisted (as with positions there). Re-saving a
+  note with the same text records no step. Covered by a `ci:frontend` scenario
+  that drives the engine with an injected extras stub over a minimal cy.
+
+## v5.6.37 — 2026-12-08
+
+### Fixed
+
+- **Dashboard widgets lost their hand-arranged layout on a full reload — and
+  their own controllers were never running at all.** The Topology widget kept
+  dragged node positions only in memory, so auto-refresh held them but F5, a
+  dashboard save, or a new browser session started from a fresh (and so
+  different-looking) layout. The cause turned out to be deeper and shared across
+  the whole set: every one of the ten NT widgets registered its view action
+  under the wrong key (e.g. `widget.network.topology.view` instead of
+  `widget.network_topology_widget.view`), so Zabbix fell back to a default
+  controller and each widget's own `WidgetView` was dead code — the tile was
+  rendered with none of the widget's server-side data. The key is corrected in
+  all ten. The Topology widget now also seeds its node positions from the main
+  Network Topology page's saved layout (the shared layer plus the viewer's
+  personal overrides), so a layout arranged once on the main page carries into
+  every dashboard tile and stays consistent across reloads **and** across users.
+  Reported by a user running an enterprise NOC on Zabbix 8.0.
+
+### Added
+
+- **The MAC/IP finder ships its data source as linkable templates.** The finder
+  (the "🔎 MAC" button) has worked since 5.5.18, but feeding it meant hand-adding
+  four `walk[]` items to each switch. Two templates now carry them:
+  **NT FDB by SNMP** (link it to switches — the dot1d/dot1q forwarding tables,
+  the bridge-port → ifIndex map, and ifName) and **NT ARP by SNMP** (link it to
+  the gateway — the IPv4 ARP and IPv6 ND tables, for search-by-IP). Nothing in
+  the finder changed; this only makes it one click to feed instead of four items
+  per switch by hand. See `docs/FDB-SETUP.md`.
+
 ## v5.6.36 — 2026-12-03
 
 ### Fixed
@@ -2816,10 +2980,10 @@ both were reproduced before they were fixed.
   scenarios cover collapsing, the group view, the refresh interval, the host
   form address and the NetBox export.
 - **The load-test rig is in the repository**, not in someone's notes:
-  `tools/devnet/` now generates devices in bulk, gives each simulated device
-  its own address, answers interface counters, and runs on k3s. 1000 hosts
+  the development environment now generates devices in bulk, gives each simulated
+  device its own address, answers interface counters, and runs on k3s. 1000 hosts
   with 1425 cables, and a `soll.json` to check the drawn map against.
-  `tools/devnet/erzeuge-gruppenbaum.py` builds the group tree the nested view
+  A helper script builds the group tree the nested view
   needs — additively, because replacing a host's groups would drop it out of
   the load-test group and turn every neighbour outside the selection into a
   ghost. That mistake once produced 812 ghosts instead of 24.
@@ -3119,11 +3283,11 @@ rather than a shrug.
 
 ### For contributors
 
-- **`tools/devnet/`** — a compose stack with Zabbix 7.0, Postgres and
+- **A development environment** — a compose stack with Zabbix 7.0, Postgres and
   **snmpsim**: simulated SNMP devices, one `.snmprec` file per device, all
   values invented. Everything interesting in this module hangs off SNMP
   values, and a bug report can be translated into a file and reproduced in
-  minutes. `npm run ci:snmprec` checks the format, because snmpsim answers a
+  minutes. A format check guards the files, because snmpsim answers a
   file it does not understand with "No Such Instance" and no error at all.
 
 - **The shared data access in the widgets is generated, not maintained.**
@@ -4268,9 +4432,8 @@ down; `nt-install.sh update` clears the old installation itself.
   too — until now the counter only counted discarded nodes and reported
   "0 truncated" while entire views were dropped.
 
-- **Automated part of the clean-install test**
-  (`tools/clean-install-test/smoke.sh`): package the module, bring up a real
-  Zabbix 7.4, mount the module into it and check that the frontend answers, that
+- **Automated part of the clean-install test**: package the module, bring up a
+  real Zabbix 7.4, mount the module into it and check that the frontend answers, that
   the code is clean under the PHP version of the Zabbix image, and that the
   assets are served from the web root. Triggered **manually** as a CI job,
   because it needs Docker-in-Docker. Enabling the module and rendering stay

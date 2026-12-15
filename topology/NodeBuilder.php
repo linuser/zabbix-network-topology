@@ -112,6 +112,8 @@ final class NodeBuilder {
         $host_group_names   = $context['group_names'];
         $proxy_names        = $context['proxy_names'];
         $pgroup_names       = $context['pgroup_names'];
+        $proxy_state        = $context['proxy_state']  ?? [];
+        $pgroup_state       = $context['pgroup_state'] ?? [];
         $lldp_quality       = $context['lldp_quality'];
         $items_show         = $context['items_show'];
         $show_item_per_host = $context['show_item_per_host'];
@@ -297,6 +299,13 @@ final class NodeBuilder {
                 // Proxy/ProxyGroup-Lookup (leer wenn Host direkt am Server hängt)
                 'proxy_name'       => $proxy_names[(string)($h['proxyid'] ?? '0')] ?? '',
                 'proxy_group_name' => $pgroup_names[(string)($h['proxy_groupid'] ?? '0')] ?? '',
+                // Erreichbarkeit der Mess-Richtung (Proxy-Perspektive, #2):
+                // true = online, false = blinder Fleck, null = unbekannt bzw.
+                // Host direkt am Server (dann ist die Zentrale selbst die Sicht).
+                'proxy_online'       => isset($proxy_state[(string)($h['proxyid'] ?? '0')])
+                    ? (bool) $proxy_state[(string)($h['proxyid'] ?? '0')]['online'] : null,
+                'proxy_group_online' => isset($pgroup_state[(string)($h['proxy_groupid'] ?? '0')])
+                    ? (bool) $pgroup_state[(string)($h['proxy_groupid'] ?? '0')]['online'] : null,
                 'traffic'     => $host_traffic[$hid]  ?? ['in' => 0.0, 'out' => 0.0],
                 // Interface-Health aggregat (Edge-Coloring + Tooltip).
                 // Werte sind pro Sekunde (nach Zabbix-Preprocessing 'change per second')

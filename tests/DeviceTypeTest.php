@@ -267,6 +267,17 @@ check('USW24 ohne Bindestrich -> switch',
 check('USG3P ohne Bindestrich -> firewall',
       HostMetadata::deviceType('usg3p', []), 'firewall');
 
+// MikroTik-Switches: Modellprefix wie bei UniFi. CRS laeuft RouterOS, CSS SwOS —
+// beide sind Switches, aber 'MikroTik by SNMP' / 'Network Generic Device by SNMP'
+// sagt das nicht (siehe device06 oben: ohne Modellname bleibt es server).
+check('CRS310 (MikroTik CRS) -> switch',
+      HostMetadata::deviceType('crs310-lab01', ['MikroTik by SNMP']), 'switch');
+check('CSS326 (MikroTik SwOS, Generic-Template) -> switch',
+      HostMetadata::deviceType('css326-lab01', ['Network Generic Device by SNMP']), 'switch');
+// MikroTik-ROUTER (CCR) duerfen nicht mitgerissen werden — bleibt server-Fallback.
+check('CCR-Router wird nicht faelschlich Switch',
+      HostMetadata::deviceType('ccr1009-edge', ['MikroTik by SNMP']), 'server');
+
 // Und die Kehrseite: kurze Modell-Tokens duerfen nicht mitten im Wort greifen.
 // 'udm' steckt in "cloudmail", 'uxg' in "luxgate", 'eap' in "radius-eap-01" —
 // und firewall/wireless werden VOR mailserver geprueft. Ohne Wortgrenze waere

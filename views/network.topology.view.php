@@ -200,6 +200,10 @@ $selected_data = array_map(
                 (new CDiv())
                     ->setId('nt-footer')
                     ->addClass('nt-footer')
+                    // Dezenter ZabFox-Favicon-Chip vor der Credit-Zeile. Reine
+                    // Deko (Theme-Variante + Bild in CSS .nt-footer-logo), daher
+                    // ohne Text; kein globales Favicon wird angefasst.
+                    ->addItem((new CSpan())->addClass('nt-footer-logo'))
                     ->addItem(new CSpan(
                         'Network Topology for Zabbix ' . (static function() {
                             $m = @json_decode((string) @file_get_contents(dirname(__DIR__) . '/manifest.json'), true);

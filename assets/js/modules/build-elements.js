@@ -195,6 +195,160 @@ export function injectGhostNodes(nodes, edges, lldpQuality, modus) {
              gefiltert: gefiltert };
 }
 
+// §71 OSPF-Fernenden (Inkrement 3): OSPF-Nachbarn, die auf KEINEN ueberwachten
+// Host zeigen (ISP-Peer, fernes VPN-/Tunnel-Ende), als Geisterknoten severity 0.
+// Datenquelle ist ospf_far_peers aus dem Backend ([{reporter, rtr_id, ip}, …]),
+// das genau die Nachbarn liefert, die OspfEdgeBuilder nicht aufloesen konnte.
+//
+// WARUM EIGENER PFAD STATT injectGhostNodes
+// -----------------------------------------
+// Der LLDP/CDP-Geist haengt am Toolbar-Ghost-Toggle und an lldp_quality; der
+// OSPF-Fernende gehoert zum OSPF-Overlay und wird NUR gezeigt, wenn der
+// OSPF-Toggle an ist — sonst waere eine L3-Grenze sichtbar, obwohl der Nutzer
+// die L3-Sicht ausgeschaltet hat. Gleiche Geist-Maschinerie (severity 0,
+// _isGhost zaehlt in der Ghost-KPI, ehrliches „nichts bekannt"), aber eigene
+// Herkunft und ein eigener Kanten-Stil (teal gestrichelt, wie die OSPF-Kante).
+//
+// Identitaet: Router-ID zuerst (stabil, das Geraet nennt sie selbst), sonst die
+// OSPF-faehige IP. Mehrere eigene Router koennen denselben fernen Peer melden →
+// EIN Geist, mehrere Kanten (Dedup ueber die gid, wie beim LLDP-Geist).
+export function injectOspfGhosts(nodes, edges, farPeers) {
+    if (!farPeers || !farPeers.length) return { nodes: nodes, edges: edges };
+
+    const known = {};
+    nodes.forEach(function(n) { known[String(n.id)] = true; });
+
+    const ghosts     = {};   // gid → Ghost-Node
+    const ghostEdges = [];
+    const edgeSeen   = {};
+
+    farPeers.forEach(function(p) {
+        const reporter = String((p && p.reporter) || '');
+        // Der meldende Router muss selbst auf der Karte sein, sonst haengt der
+        // Fernende im Nichts (Gruppen-Auswahl ohne den Melder).
+        if (!reporter || !known[reporter]) return;
+
+        const rid = String((p && p.rtr_id) || '').trim();
+        let fip = String((p && p.ip) || '').trim();
+        // 0.0.0.0 = addressloses Unnumbered-OSPF, KEINE Identitaet: sonst fielen
+        // alle solchen Fernenden auf EINEN Geist ospfghost_0.0.0.0 zusammen
+        // (mehrere Tunnel -> ein Geist). Das Backend liefert hier schon ''; der
+        // Riegel haelt die Invariante auch fuer fremde/aeltere Daten.
+        if (fip === '0.0.0.0') fip = '';
+        const ident = rid || fip;          // Router-ID zuerst, sonst IP
+        if (!ident) return;                // ohne Identitaet kein stabiler Geist
+
+        const gid = 'ospfghost_' + ident.toLowerCase().replace(/[^a-z0-9_.-]+/g, '_');
+        if (known[gid]) return;            // ID-Kollision mit echtem Knoten → auslassen
+
+        if (!ghosts[gid]) {
+            ghosts[gid] = {
+                id: gid, label: ident, host: ident, ip: fip, iftype: '',
+                type: 'ghost', severity: 0, problems: 0,
+                _isGhost: true,
+                _isOspfGhost: true,         // L3-Fernende, nicht L2-Nachbar
+                _ghostSrc:    ['ospf'],
+                _ghostSeenBy: [],           // Labels der meldenden Router
+                _ghostRtrId:  rid,          // OSPF Router-ID (fuer Detail-Panel)
+                _ghostOspfIp: fip,          // OSPF-faehige Nachbar-IP
+                groups: [], traffic: { in: 0, out: 0 }
+            };
+        }
+        const g = ghosts[gid];
+        // Erster nicht-leerer Wert gewinnt (mehrere Melder, gleiche Angaben).
+        if (!g._ghostRtrId && rid)  g._ghostRtrId = rid;
+        if (!g._ghostOspfIp && fip) { g._ghostOspfIp = fip; if (!g.ip) g.ip = fip; }
+
+        const eid = 'eospfghost_' + reporter + '_' + gid;
+        if (edgeSeen[eid]) return;
+        edgeSeen[eid] = true;
+        // Ghost-Kante mit OSPF-Marker: _isGhostEdge haelt sie aus Pfadsuche/
+        // KPI/What-if heraus (kein Kabel), _ospfGhost faerbt sie teal gestrichelt
+        // wie die echte OSPF-Kante. KEIN _type:'ospf' — sonst fiele sie in den
+        // OSPF-Kanten-Zweig und waere eine vollwertige Kante zwischen Hosts.
+        ghostEdges.push({
+            id: eid, source: reporter, target: gid,
+            _isGhostEdge: true, _ospfGhost: true, ports: {}
+        });
+    });
+
+    const list = Object.keys(ghosts).map(function(k) { return ghosts[k]; });
+    if (!list.length) return { nodes: nodes, edges: edges };
+    return { nodes: nodes.concat(list), edges: (edges || []).concat(ghostEdges) };
+}
+
+// §71 BGP-Fernenden: der Zwilling von injectOspfGhosts. Ferne BGP-Peers ohne
+// eigenen Host — bei eBGP der Normalfall (das fremde AS gehoert niemandem, den
+// wir ueberwachen) — als Geister severity 0. Datenquelle ist bgp_far_peers
+// ([{reporter, rtr_id, ip, remote_as}, …]). Beschriftet mit der AS-NUMMER, nicht
+// der IP: „AS64501" ist bei BGP die Angabe, die ein Betreiber lesen will.
+// Nur wenn das BGP-Overlay an ist (window._ntBgpOn).
+export function injectBgpGhosts(nodes, edges, farPeers) {
+    if (!farPeers || !farPeers.length) return { nodes: nodes, edges: edges };
+
+    const known = {};
+    nodes.forEach(function(n) { known[String(n.id)] = true; });
+
+    const ghosts     = {};
+    const ghostEdges = [];
+    const edgeSeen   = {};
+
+    farPeers.forEach(function(p) {
+        const reporter = String((p && p.reporter) || '');
+        if (!reporter || !known[reporter]) return;
+
+        const asn = String((p && p.remote_as) || '').trim();
+        const rid = String((p && p.rtr_id) || '').trim();
+        const bip = String((p && p.ip) || '').trim();
+        // Identitaet fuer die gid PRO PEER-GERAET, nicht pro AS: zwei verschiedene
+        // Router im SELBEN AS (eBGP-Multihoming zu zwei ISP-Border-Routern) sind
+        // zwei Peers, kein einer — die AS-Nummer waere als Identitaet eine falsche
+        // Verschmelzung. Router-ID zuerst (stabil), dann Peer-IP; die AS-Nummer
+        // ist nur LABEL und taugt als Identitaet erst, wenn sonst NICHTS den Peer
+        // unterscheidet (reiner AS-only-Record).
+        const ident = rid || bip || ('as' + asn);
+        if (!asn && !rid && !bip) return;
+
+        const gid = 'bgpghost_' + ident.toLowerCase().replace(/[^a-z0-9_.-]+/g, '_');
+        if (known[gid]) return;
+
+        if (!ghosts[gid]) {
+            ghosts[gid] = {
+                id: gid,
+                // Label bevorzugt die AS-Nummer: „AS64501".
+                label: asn ? ('AS' + asn) : (rid || bip),
+                host: asn ? ('AS' + asn) : (rid || bip),
+                ip: bip, iftype: '',
+                type: 'ghost', severity: 0, problems: 0,
+                _isGhost: true,
+                _isBgpGhost: true,
+                _ghostSrc:    ['bgp'],
+                _ghostSeenBy: [],
+                _ghostAsn:    asn,          // Peer-AS (fuer Detail-Panel)
+                _ghostRtrId:  rid,          // BGP Router-ID des Peers
+                _ghostBgpIp:  bip,          // Peer-IP
+                groups: [], traffic: { in: 0, out: 0 }
+            };
+        }
+        const g = ghosts[gid];
+        if (!g._ghostAsn && asn)   g._ghostAsn   = asn;
+        if (!g._ghostRtrId && rid) g._ghostRtrId = rid;
+        if (!g._ghostBgpIp && bip) { g._ghostBgpIp = bip; if (!g.ip) g.ip = bip; }
+
+        const eid = 'ebgpghost_' + reporter + '_' + gid;
+        if (edgeSeen[eid]) return;
+        edgeSeen[eid] = true;
+        ghostEdges.push({
+            id: eid, source: reporter, target: gid,
+            _isGhostEdge: true, _bgpGhost: true, ports: {}
+        });
+    });
+
+    const list = Object.keys(ghosts).map(function(k) { return ghosts[k]; });
+    if (!list.length) return { nodes: nodes, edges: edges };
+    return { nodes: nodes.concat(list), edges: (edges || []).concat(ghostEdges) };
+}
+
 // Baut Cytoscape-Element-Array für alle Hosts.
 // Jedes Element bekommt:
 //   - data.bgImage: SVG-data:URL aus makeNodeImage (Severity-Ring + Icons)
@@ -254,6 +408,10 @@ export function buildNodeElements(nodes, perfMode) {
             //     funktionierte (die bekommt den Backend-Knoten direkt).
             proxy_name: n.proxy_name || '',
             proxy_group_name: n.proxy_group_name || '',
+            // Erreichbarkeit der Mess-Richtung (Proxy-Perspektive): true/false/null.
+            // === null bleibt null (unbekannt/direkt am Server), nicht false.
+            proxy_online: (n.proxy_online === undefined ? null : n.proxy_online),
+            proxy_group_online: (n.proxy_group_online === undefined ? null : n.proxy_group_online),
             problems: n.problems || 0,
             acknowledged: !!n.acknowledged,
             maintenance:  !!n.maintenance,
@@ -314,6 +472,20 @@ export function buildNodeElements(nodes, perfMode) {
             nodeData._ghostCaps    = n._ghostCaps    || [];
             nodeData._ghostChassis = n._ghostChassis || '';
             nodeData._ghostMgmtIp  = n._ghostMgmtIp  || '';
+            // OSPF-Fernende (§71 Inkrement 3): L3-Nachbar ohne Host. Detail-Panel
+            // und Tooltip zeigen daran „OSPF neighbour" + Router-ID statt MAC.
+            if (n._isOspfGhost) {
+                nodeData._isOspfGhost = true;
+                nodeData._ghostRtrId  = n._ghostRtrId  || '';
+                nodeData._ghostOspfIp = n._ghostOspfIp || '';
+            }
+            // BGP-Fernende (§71): Peer-AS + Router-ID + IP fürs Detail-Panel.
+            if (n._isBgpGhost) {
+                nodeData._isBgpGhost = true;
+                nodeData._ghostAsn   = n._ghostAsn   || '';
+                nodeData._ghostRtrId = n._ghostRtrId || '';
+                nodeData._ghostBgpIp = n._ghostBgpIp || '';
+            }
         }
         // Aggregat-Marker durchreichen, damit context-menu sie erkennt
         if (n._isAggregate) {
@@ -414,6 +586,103 @@ export function buildEdgeElements(edges, nodes) {
             return;
         }
 
+        // FDB-abgeleitete Kante (src:['fdb'], _type 'fdb'): nur wenn der Toggle
+        // an ist. AUS heisst nicht "ausblenden", sondern GAR NICHT bauen — so
+        // sieht keine Pfadsuche, kein Root-Cause, kein What-if eine geschaetzte
+        // Kante. An: gestrichelt, kein Traffic (die FDB misst keine Last), mit
+        // Portlabels an beiden Enden. kind='fdb' steuert den Stil.
+        if (e._type === 'fdb') {
+            if (!window._ntFdbOn) return;
+            // confidence: 'fdb-mutual' (beidseitig) oder 'fdb-one-sided'. Steuert
+            // den Stil (one-sided blasser/gepunktet) und die Panel-Pille. Bei
+            // one-sided kennt nur die Beobachterseite einen Port.
+            var _fdbConf = e.confidence || 'fdb-mutual';
+            var _fdbMutual = _fdbConf === 'fdb-mutual';
+            elements.push({
+                // Klasse 'fdb-oneside' statt nur [confidence=...]: eine
+                // Klassen-Regel hat in Cytoscape hoehere Spezifitaet als ein
+                // Attribut-Selektor und ueberschreibt den kind="fdb"-Basisstil
+                // verlaesslich (der gleichrangige [confidence]-Selektor tat es
+                // nicht — die Kante blieb gestrichelt statt gepunktet).
+                classes: _fdbMutual ? '' : 'fdb-oneside',
+                data: { id: e.id || ('fdb_' + i), source: src, target: tgt,
+                        kind: 'fdb', confidence: _fdbConf, isLLDP: false,
+                        trafficIn: 0, trafficOut: 0, tLabel: '',
+                        portSrc: (e.ports && e.ports[src]) || '',
+                        portTgt: (e.ports && e.ports[tgt]) || '',
+                        src: e.src || ['fdb'], _isFdbEdge: true,
+                        // Einseitig den ECHTEN Melder (e.reporter, der Beobachter)
+                        // statt source (= sortiertes from) — P2-c. Der Beobachter
+                        // kann target sein; sonst zeigte das Panel den falschen
+                        // Melder. Rückfall auf src fuer alte Payloads ohne das Feld.
+                        reporters: _fdbMutual ? [src, tgt] : [String(e.reporter || src)],
+                        confirmed: _fdbMutual }
+            });
+            return;
+        }
+
+        // OSPF-abgeleitete L3-Kante (src:['ospf'], _type 'ospf'): wie FDB nur mit
+        // aktivem Toggle, und AUS heisst GAR NICHT bauen — keine Pfadsuche/
+        // Root-Cause/What-if sieht eine L3-Kante als Kabel. An: gestrichelt, kein
+        // Traffic (OSPF misst keine Last), kein Portlabel (OSPF kennt keine Ports).
+        // kind='ospf' steuert den Stil; one-sided blasser.
+        if (e._type === 'ospf') {
+            if (!window._ntOspfOn) return;
+            var _ospfConf = e.confidence || 'ospf-mutual';
+            var _ospfMutual = _ospfConf === 'ospf-mutual';
+            elements.push({
+                classes: _ospfMutual ? '' : 'ospf-oneside',
+                data: { id: e.id || ('ospf_' + i), source: src, target: tgt,
+                        kind: 'ospf', confidence: _ospfConf, isLLDP: false,
+                        trafficIn: 0, trafficOut: 0, tLabel: '',
+                        portSrc: '', portTgt: '',
+                        src: e.src || ['ospf'], _isOspfEdge: true,
+                        reporters: _ospfMutual ? [src, tgt] : [String(e.reporter || src)],
+                        confirmed: _ospfMutual }
+            });
+            return;
+        }
+
+        // BGP-abgeleitete L3-Kante (src:['bgp'], _type 'bgp'): der Zwilling der
+        // OSPF-Kante — Toggle, aus heisst gar nicht bauen, kein Kabel. kind='bgp'
+        // steuert den Stil (amber statt teal); one-sided blasser.
+        if (e._type === 'bgp') {
+            if (!window._ntBgpOn) return;
+            var _bgpConf = e.confidence || 'bgp-mutual';
+            var _bgpMutual = _bgpConf === 'bgp-mutual';
+            elements.push({
+                classes: _bgpMutual ? '' : 'bgp-oneside',
+                data: { id: e.id || ('bgp_' + i), source: src, target: tgt,
+                        kind: 'bgp', confidence: _bgpConf, isLLDP: false,
+                        trafficIn: 0, trafficOut: 0, tLabel: '',
+                        portSrc: '', portTgt: '',
+                        src: e.src || ['bgp'], _isBgpEdge: true,
+                        reporters: _bgpMutual ? [src, tgt] : [String(e.reporter || src)],
+                        confirmed: _bgpMutual }
+            });
+            return;
+        }
+        // IP/ARP-Kante (§71-Abschluss): Layer-3-Nachbarschaft zwischen zwei
+        // ueberwachten Hosts, wo kein Protokoll laeuft. Nur wenn das IP-Overlay
+        // an ist. Wie BGP/OSPF KEIN Kabel: isLLDP false, kein Traffic. KEINE
+        // Geister (fremde ARP-Eintraege sind Endgeraete, keine Peers).
+        if (e._type === 'ip') {
+            if (!window._ntIpOn) return;
+            var _ipConf = e.confidence || 'ip-mutual';
+            var _ipMutual = _ipConf === 'ip-mutual';
+            elements.push({
+                classes: _ipMutual ? '' : 'ip-oneside',
+                data: { id: e.id || ('ip_' + i), source: src, target: tgt,
+                        kind: 'ip', confidence: _ipConf, isLLDP: false,
+                        trafficIn: 0, trafficOut: 0, tLabel: '',
+                        portSrc: '', portTgt: '',
+                        src: e.src || ['ip'], _isIpEdge: true,
+                        reporters: _ipMutual ? [src, tgt] : [String(e.reporter || src)],
+                        confirmed: _ipMutual }
+            });
+            return;
+        }
+
         // §9 Ghost-Kanten: KEINE Traffic-Berechnung. Sonst erbt die Kante den
         // Node-Summen-Traffic des meldenden Hosts (der Ghost selbst hat 0) und
         // die Weathermap faerbt sie als hoch ausgelastet — voellig irrefuehrend
@@ -434,10 +703,53 @@ export function buildEdgeElements(edges, nodes) {
         }
 
         if (e._isGhostEdge) {
+            // OSPF-Fernenden-Kante (§71 Inkrement 3): Geist-Kante, aber teal
+            // gestrichelt wie die echte OSPF-Kante. kind='ospf' + .ospf-oneside
+            // nutzen den vorhandenen OSPF-Stil; _isGhostEdge haelt sie weiter aus
+            // Pfadsuche/KPI heraus. Ein Fernende meldet nie zurueck → einseitig.
+            if (e._ospfGhost) {
+                elements.push({
+                    classes: 'ospf-oneside',
+                    data: { id: e.id || ('eospfghost_' + i), source: src, target: tgt,
+                            kind: 'ospf', isLLDP: false,
+                            trafficIn: 0, trafficOut: 0, tLabel: '',
+                            portSrc: '', portTgt: '',
+                            _isGhostEdge: true, _isOspfEdge: true, confidence: 'ospf-one-sided' }
+                });
+                return;
+            }
+            // BGP-Fernenden-Kante: wie OSPF-Geister-Kante, amber. Ein eBGP-Peer
+            // meldet nie zurueck → einseitig.
+            if (e._bgpGhost) {
+                elements.push({
+                    classes: 'bgp-oneside',
+                    data: { id: e.id || ('ebgpghost_' + i), source: src, target: tgt,
+                            kind: 'bgp', isLLDP: false,
+                            trafficIn: 0, trafficOut: 0, tLabel: '',
+                            portSrc: '', portTgt: '',
+                            _isGhostEdge: true, _isBgpEdge: true, confidence: 'bgp-one-sided' }
+                });
+                return;
+            }
             elements.push({
                 data: { id: e.id || ('eghost_' + i), source: src, target: tgt,
                         trafficIn: 0, trafficOut: 0, tLabel: '', isLLDP: false,
                         _isGhostEdge: true }
+            });
+            return;
+        }
+
+        // Zeitreise (history-mode): eine Kante, die es zum gewaehlten Zeitpunkt
+        // T GAB, jetzt aber nicht mehr — vom Frontend injiziert (sie steht nicht
+        // in den Live-Kanten). Wie Ghost/Stale KEIN Traffic. Eigene Markierung,
+        // damit der Stil sie von einer gerade alternden Live-Kante unterscheidet.
+        if (e._histGone) {
+            elements.push({
+                data: { id: e.id || ('ehist_' + i), source: src, target: tgt,
+                        trafficIn: 0, trafficOut: 0, tLabel: '', isLLDP: false,
+                        portSrc: (e.ports && e.ports[src]) || '',
+                        portTgt: (e.ports && e.ports[tgt]) || '',
+                        _isHistGone: true }
             });
             return;
         }
@@ -600,6 +912,11 @@ export function buildEdgeElements(edges, nodes) {
                     // serverseitig gesetzt, weil nur dort bekannt ist, wann
                     // die Kante zum ersten Mal auftauchte.
                     _isFreshEdge: e.fresh === true,
+                    // Zeitreise (history-mode): diese Kante ist NEU seit dem
+                    // gewaehlten Zeitpunkt T. Eigene Markierung statt _isFreshEdge,
+                    // damit "frisch gesehen" (Live-Diff) und "neu seit T"
+                    // (Historie) sich nicht gegenseitig ueberschreiben.
+                    _isHistNew: e._histNew === true,
                     confirmed: e.confirmed === true,
                     reporters: e.reporters || [],
                     // Wie sicher diese Kante ist (0-100) und WORAUF sie beruht.

@@ -8,7 +8,7 @@
     "author": "PlaNet Fox | Alexander Fox",
     "description": "Dashboard widget: the topology map, reduced to a dashboard tile. Requires the main module (network_topology) — uses its network.topology.data action and loads Cytoscape.js from its directory.",
     "actions": {
-        "widget.network.topology.view": {
+        "widget.network_topology_widget.view": {
             "class": "WidgetView"
         }
     },

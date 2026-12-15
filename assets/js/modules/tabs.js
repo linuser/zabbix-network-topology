@@ -100,6 +100,7 @@ let _onMgmtRerender = null;
 const TAB_DEFS = [
     { id: 'nt-tab-tech',       key: 'tabs.tech',       tab: 'tech'   },
     { id: 'nt-tab-mgmt',       key: 'tabs.mgmt',       tab: 'mgmt'   },
+    { id: 'nt-tab-sites',      key: 'tabs.sites',      tab: 'sites'  },
     { id: 'nt-tab-tree',       key: 'tabs.table',      tab: 'tree'   },
     { id: 'nt-tab-geo',        key: 'tabs.geo',        tab: 'geo'    },
     { id: 'nt-tab-plan',       key: 'tabs.plan',       tab: 'plan'   },
@@ -438,6 +439,31 @@ function _ensureMenuStyle() {
         + '}'
         + '#nt-root.nt-dark [data-nt-menu-pop] > div > div > button:hover {'
         + '  background: var(--nt-surface-3) !important;'
+        + '}'
+        // Abschnitts-Ueberschrift: nicht klickbar, gedaempft, Trennlinie oben.
+        // pointer-events:none haelt sie aus dem generischen :hover der Eintraege.
+        + '[data-nt-menu-pop] > .nt-menu-section {'
+        + '  cursor: default !important;'
+        + '  pointer-events: none !important;'
+        + '  color: #64748b !important;'
+        + '  font-size: 10px !important;'
+        + '  font-weight: 700 !important;'
+        + '  letter-spacing: 0.04em !important;'
+        + '  text-transform: uppercase !important;'
+        + '  padding: 6px 10px 2px 10px !important;'
+        + '  margin-top: 4px !important;'
+        + '  border: none !important;'
+        + '  border-top: 1px solid #e2e8f0 !important;'
+        + '  border-radius: 0 !important;'
+        + '  background: transparent !important;'
+        + '}'
+        + '[data-nt-menu-pop] > .nt-menu-section--first {'
+        + '  border-top: none !important;'
+        + '  margin-top: 0 !important;'
+        + '}'
+        + '#nt-root.nt-dark [data-nt-menu-pop] > .nt-menu-section {'
+        + '  color: var(--nt-sub) !important;'
+        + '  border-top-color: var(--nt-line) !important;'
         + '}';
     document.head.appendChild(st);
 }
@@ -494,6 +520,41 @@ function _moveIntoMenu(srcId, menuId) {
     pop.appendChild(el);
 }
 
+// Eine Abschnitts-Ueberschrift ins Menue haengen (nicht klickbar, gedaempft,
+// mit Trennlinie ausser beim ersten). Idempotent: stabile id, beim Re-Render
+// nicht verdoppeln. label ueber textContent (keine XSS-Flaeche).
+function _menuSection(menuId, sectionId, label, first) {
+    const pop = document.getElementById(menuId + '-pop');
+    if (!pop) return;
+    // Schon da (Re-Render): nur den Text auffrischen, NICHT neu anhaengen —
+    // appendChild wuerde den Header ans Ende verschieben, waehrend die Buttons
+    // (per _moveIntoMenu) an ihrer Stelle bleiben, und die Ueberschriften
+    // rutschten beim zweiten regroupToolbar-Lauf aus ihren Gruppen.
+    const existing = document.getElementById(sectionId);
+    if (existing) { existing.textContent = label; return; }
+    const h = document.createElement('div');
+    h.id = sectionId;
+    h.className = 'nt-menu-section' + (first ? ' nt-menu-section--first' : '');
+    h.textContent = label;
+    pop.appendChild(h);
+}
+
+// Die Kinder eines Menues in eine feste Soll-Reihenfolge bringen. Noetig, weil
+// regroupToolbar laeuft, BEVOR alle Buttons existieren (manche, wie der
+// VLAN-Wrap, entstehen asynchron): die reine Append-Reihenfolge ueber mehrere
+// Laeufe ist deshalb nicht verlaesslich. appendChild verschiebt ein schon
+// vorhandenes Kind — fehlt eines noch, wird es uebersprungen und beim naechsten
+// Lauf einsortiert. So stehen die Abschnitts-Ueberschriften stabil bei ihrer
+// Gruppe, egal in welcher Reihenfolge die Buttons auftauchen.
+function _orderMenu(menuId, ids) {
+    const pop = document.getElementById(menuId + '-pop');
+    if (!pop) return;
+    ids.forEach(function(id) {
+        const el = document.getElementById(id);
+        if (el && el.parentNode === pop) pop.appendChild(el);
+    });
+}
+
 function regroupToolbar() {
     _ensureMenuOutsideHandler();
     _ensureMenuStyle();
@@ -517,12 +578,23 @@ function regroupToolbar() {
     // Karten-Overlays gebuendelt in "Ebenen" (Layers) statt lose auf der Bar —
     // sie sind alle "was wird ueber die Karte gelegt". _moveIntoMenu no-op't,
     // wenn ein (bedingter) Toggle noch nicht existiert.
-    _moveIntoMenu('nt-btn-lldp',        'nt-menu-layers');
-    _moveIntoMenu('nt-vlan-wrap',       'nt-menu-layers');
-    _moveIntoMenu('nt-btn-rings',       'nt-menu-layers');
-    _moveIntoMenu('nt-btn-bundle',      'nt-menu-layers');
-    _moveIntoMenu('nt-btn-expected',    'nt-menu-layers');
-    _moveIntoMenu('nt-btn-linkquality', 'nt-menu-layers');
+    // Zwei Abschnitte statt einer flachen Liste von 12 Toggles: WELCHE Kanten
+    // es gibt (Link-Quellen) getrennt von den ANALYSE-Overlays, die die Karte
+    // umfaerben/hervorheben. Reihenfolge und Ueberschriften geben die Trennung.
+    _menuSection('nt-menu-layers', 'nt-sec-layers-sources', t('toolbar.menu.sources'), true);
+    _menuSection('nt-menu-layers', 'nt-sec-layers-analysis', t('toolbar.menu.analysis'), false);
+    [ 'nt-btn-lldp', 'nt-btn-expected', 'nt-btn-bundle', 'nt-btn-fdb', 'nt-btn-ospf',
+      'nt-btn-bgp', 'nt-btn-ip', 'nt-vlan-wrap', 'nt-btn-rings', 'nt-btn-spof', 'nt-btn-resil',
+      'nt-btn-fc', 'nt-btn-pv', 'nt-btn-linkquality'
+    ].forEach(function(id) { _moveIntoMenu(id, 'nt-menu-layers'); });
+    // Soll-Reihenfolge erzwingen (Ueberschrift vor ihrer Gruppe), unabhaengig
+    // davon, wann welcher Button entstand.
+    _orderMenu('nt-menu-layers', [
+        'nt-sec-layers-sources', 'nt-btn-lldp', 'nt-btn-expected', 'nt-btn-bundle',
+        'nt-btn-fdb', 'nt-btn-ospf', 'nt-btn-bgp', 'nt-btn-ip',
+        'nt-sec-layers-analysis', 'nt-vlan-wrap', 'nt-btn-rings', 'nt-btn-spof',
+        'nt-btn-resil', 'nt-btn-fc', 'nt-btn-pv', 'nt-btn-linkquality',
+    ]);
     // GHOSTS NICHT in Layers: der Ghost-Filter wirkt auch auf die TABELLE
     // (render-table liest loadGhostMode und blendet Geister-Zeilen ein/aus), und
     // Layers ist graph-only (unten versteckt auf Table/Mgmt/Geo). Im tab-

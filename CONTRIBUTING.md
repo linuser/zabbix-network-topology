@@ -60,9 +60,6 @@ npm run build        # -> assets/js/dist/nt-bundle.js
 ```
 
 To test against a real Zabbix, `./deploy.sh <server>` ships the module over SSH.
-For a throwaway instance see
-[`tools/clean-install-test/`](tools/clean-install-test/) (Docker, Zabbix 7.4 or
-7.0 LTS).
 
 ### What the CI enforces
 
@@ -150,21 +147,7 @@ without it being clear why:
    files were rejected again, and rule 2 didn't see it, because it only checks
    name → `uuid`.
 
-6. **The simulated devices have to stay readable for snmpsim.** The development
-   environment in `tools/devnet/` answers SNMP from `.snmprec` files, one per
-   device. snmpsim reads such a file as a sorted index, and for anything it does
-   not understand it simply answers `No Such Instance` — no error, no log line.
-   Discovery then finds nothing and you go looking for the bug in the module.
-   One file wrote its hex values as `4x|0x00112233`, with the `0x` prefix that
-   snmpsim cannot parse; the whole CDP subtree disappeared, and finding it cost
-   an afternoon. `npm run ci:snmprec` checks the shape, the sort order, the hex
-   values and duplicate OIDs.
-
-   Also, and this one is not a gate but a rule: **every value in those files is
-   invented.** No walk from anyone's network, not even slightly altered. People
-   send us screenshots in confidence.
-
-7. **The UI has to keep saying true things.** `npm run ci:frontend` renders the
+6. **The UI has to keep saying true things.** `npm run ci:frontend` renders the
    detail panel, the tooltips, the ghost filter and the layout decision without
    a browser and reads what comes out. Three reports in September 2026 lived
    exactly there: a ghost node shown with a green "Normal" pill and empty CPU,
@@ -183,7 +166,7 @@ without it being clear why:
    export neutralised. **What lands in an exported file is output too**, and
    nobody sees it by looking at the screen.
 
-8. **Nothing may slip into the module ZIP that doesn't belong there.** The module
+7. **Nothing may slip into the module ZIP that doesn't belong there.** The module
    directory sits under the web root and is publicly reachable — shell scripts,
    `tools/`, `templates/`, source maps and the repository itself have no business
    there. `npm run ci:package` simulates the package contents and checks them.
@@ -194,7 +177,7 @@ without it being clear why:
    how `nt-uninstall.sh` ended up in the package — the list named only the
    scripts known at the time.
 
-9. **The two-layer logic decides what different users see.** Positions and manual
+8. **The two-layer logic decides what different users see.** Positions and manual
    links live both shared (`module.config`, only super admins write) and personal
    (`CProfile`, everyone for themselves). On read, **personal wins per node** —
    not as a whole, otherwise a single own save would hide the shared map forever.
@@ -210,7 +193,7 @@ without it being clear why:
    **What the gate does not cover:** the path server → database → permission
    check. That needs two logged-in users in one browser.
 
-10. **No German text may reach the UI.** Comments in this repository are German
+9. **No German text may reach the UI.** Comments in this repository are German
    and stay that way — but anything a user reads has to be English.
    `npm run ci:i18n` checks it.
 
@@ -234,13 +217,13 @@ without it being clear why:
    the first `//` breaks the second; anchoring comments to line starts misses
    the first.
 
-11. **A used class has to be imported.** `npm run ci:php-use` closes the hole
+10. **A used class has to be imported.** `npm run ci:php-use` closes the hole
     `ci:lint-php` cannot see: `php -l` checks syntax, and the syntax was fine.
     **Functions fall back to the global namespace, classes do not** — so a
     `CWebUser::$data` without its `use` resolves only at runtime, and then it
     does not. That one whited out a production page with every gate green.
 
-12. **Dependencies with known holes must not ship.** `npm run ci:audit` runs
+11. **Dependencies with known holes must not ship.** `npm run ci:audit` runs
     `npm audit --audit-level=moderate`. It is the only gate that depends on
     something **outside this repository**: the advisory database is queried
     live, so it can turn red without a line having changed here — and green
@@ -251,7 +234,7 @@ Run everything locally:
 
 ```bash
 npm run build && npm run ci:eslint && npm run ci:xss && npm run ci:parity \
-  && npm run ci:templates && npm run ci:snmprec && npm run ci:frontend \
+  && npm run ci:templates && npm run ci:frontend \
   && npm run ci:package && npm run ci:layers && npm run ci:i18n \
   && npm run ci:pipeline && npm run ci:php-use && npm run ci:audit
 ```
@@ -378,9 +361,7 @@ npm run build        # -> assets/js/dist/nt-bundle.js
 ```
 
 Zum Testen gegen ein echtes Zabbix: `./deploy.sh <server>` rollt das Modul per
-SSH aus. Für eine Wegwerf-Instanz siehe
-[`tools/clean-install-test/`](tools/clean-install-test/) (Docker, Zabbix 7.4 oder
-7.0 LTS).
+SSH aus.
 
 ### Was die CI hart erzwingt
 
@@ -467,21 +448,7 @@ ohne dass klar ist warum:
    wieder abgewiesen, und Regel 2 sah es nicht, weil sie nur Name → `uuid`
    prüft.
 
-6. **Die simulierten Geräte müssen für snmpsim lesbar bleiben.** Die
-   Entwicklungsumgebung in `tools/devnet/` beantwortet SNMP aus
-   `.snmprec`-Dateien, je eine pro Gerät. snmpsim liest so eine Datei als
-   sortierten Index und meldet für alles, was es nicht versteht, schlicht
-   `No Such Instance` — kein Fehler, kein Logeintrag. Die Discovery findet dann
-   nichts, und man sucht den Fehler im Modul. Eine Datei schrieb ihre Hex-Werte
-   als `4x|0x00112233`, mit dem `0x`-Präfix, das snmpsim nicht lesen kann; der
-   gesamte CDP-Zweig fiel aus, und die Suche danach kostete einen Nachmittag.
-   `npm run ci:snmprec` prüft Aufbau, Reihenfolge, Hex-Werte und doppelte OIDs.
-
-   Dazu eine Regel, die kein Gate prüfen kann: **jeder Wert in diesen Dateien
-   ist erfunden.** Kein Walk aus einem fremden Netz, auch nicht leicht
-   verändert. Wer uns Screenshots schickt, tut das im Vertrauen.
-
-7. **Die Oberfläche muss weiter Wahres sagen.** `npm run ci:frontend` baut
+6. **Die Oberfläche muss weiter Wahres sagen.** `npm run ci:frontend` baut
    Detail-Panel, Tooltips, Geisterfilter und Layout-Entscheidung ohne Browser
    und liest, was herauskommt. Drei Meldungen im September 2026 lagen genau
    dort: ein Geisterknoten mit grüner Pille „Normal" und leeren Feldern für
@@ -500,7 +467,7 @@ ohne dass klar ist warum:
    aus der Datei kommen muss. **Was in einer exportierten Datei steht, ist
    genauso Ausgabe**, nur sieht es beim Hinsehen niemand.
 
-8. **Nichts darf ins Modul-ZIP rutschen, was nicht hineingehört.** Das
+7. **Nichts darf ins Modul-ZIP rutschen, was nicht hineingehört.** Das
    Modulverzeichnis liegt unter dem Web-Root und ist öffentlich abrufbar —
    Shell-Skripte, `tools/`, `templates/`, Source-Maps und das Repository selbst
    haben dort nichts verloren. `npm run ci:package` simuliert den Paketinhalt
@@ -512,7 +479,7 @@ ohne dass klar ist warum:
    `nt-uninstall.sh` ins Paket gerutscht — die Liste nannte nur die damals
    bekannten Skripte beim Namen.
 
-9. **Die Zwei-Ebenen-Logik entscheidet, was verschiedene Benutzer sehen.**
+8. **Die Zwei-Ebenen-Logik entscheidet, was verschiedene Benutzer sehen.**
    Positionen und manuelle Links liegen geteilt (`module.config`, nur
    Super-Admins schreiben) und persönlich (`CProfile`, jeder für sich). Beim
    Lesen gewinnt **persönlich pro Knoten** — nicht als Ganzes, sonst verdeckte
@@ -529,7 +496,7 @@ ohne dass klar ist warum:
    **Was das Gate nicht abdeckt:** den Weg Server → Datenbank → Rechteprüfung.
    Dafür braucht es zwei angemeldete Benutzer in einem Browser.
 
-10. **Kein deutscher Text darf ins UI.** Die Kommentare in diesem Repository sind
+9. **Kein deutscher Text darf ins UI.** Die Kommentare in diesem Repository sind
    deutsch und bleiben es — was ein Benutzer liest, muss aber englisch sein.
    `npm run ci:i18n` prüft das.
 
@@ -553,14 +520,14 @@ ohne dass klar ist warum:
    trägt. Wer beim ersten `//` abschneidet, zerlegt das zweite; wer Kommentare
    am Zeilenanfang verankert, übersieht das erste.
 
-11. **Eine benutzte Klasse muss importiert sein.** `npm run ci:php-use`
+10. **Eine benutzte Klasse muss importiert sein.** `npm run ci:php-use`
     schließt die Lücke, die `ci:lint-php` strukturell nicht sieht: `php -l`
     prüft Syntax, und die war einwandfrei. **Funktionen fallen auf den
     globalen Namensraum zurück, Klassen nicht** — ein `CWebUser::$data` ohne
     `use` löst sich also erst zur Laufzeit auf, und dann nicht. Genau das hat
     eine Produktionsseite weiß gemacht, bei vollständig grünen Gates.
 
-12. **Abhängigkeiten mit bekannten Lücken dürfen nicht mit raus.**
+11. **Abhängigkeiten mit bekannten Lücken dürfen nicht mit raus.**
     `npm run ci:audit` fährt `npm audit --audit-level=moderate`. Es ist das
     einzige Gate, das von etwas **außerhalb des Repositories** abhängt: die
     Advisory-Datenbank wird live gefragt. Es kann also rot werden, ohne dass
@@ -571,7 +538,7 @@ Alles zusammen lokal prüfen:
 
 ```bash
 npm run build && npm run ci:eslint && npm run ci:xss && npm run ci:parity \
-  && npm run ci:templates && npm run ci:snmprec && npm run ci:frontend \
+  && npm run ci:templates && npm run ci:frontend \
   && npm run ci:package && npm run ci:layers && npm run ci:i18n \
   && npm run ci:pipeline && npm run ci:php-use && npm run ci:audit
 ```

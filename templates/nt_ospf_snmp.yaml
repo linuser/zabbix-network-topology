@@ -1,0 +1,91 @@
+zabbix_export:
+  version: '7.0'
+  template_groups:
+    - uuid: 7df96b18c230490a9a0a9e2307226338
+      name: Templates/Network devices
+  templates:
+    - uuid: 10338f62ff37430486f671ce071acfb5
+      template: 'NT OSPF by SNMP'
+      name: 'NT OSPF by SNMP'
+      description: |
+        Collects OSPF neighbor adjacencies of a router or L3 switch over SNMP for
+        the "Network Topology for Zabbix" frontend module, so the map can draw
+        Layer-3 links where Layer 2 sees nothing: across firewalls, VPN tunnels
+        and between sites, where LLDP/CDP is not passed through.
+
+        Why it is needed: LLDP/CDP/UniFi tell the module about directly cabled
+        neighbors. The moment traffic is routed - over a tunnel, through a
+        firewall, between buildings - there is no L2 adjacency to read, and links
+        had to be rebuilt by hand with tags. An OSPF full adjacency is a MEASURED
+        L3 neighbor relationship (not an estimate like the FDB slice), and the
+        neighbors are almost always monitored routers themselves. The module
+        draws these as typed edges (src: ['ospf']) alongside the cabled ones; a
+        toggle shows/hides them, and they are kept out of the physical-cable
+        analyses (change diff, incident map, failure compare), the same way the
+        FDB-inferred edges are.
+
+        As with FDB/ARP, the module never does SNMP itself - it reads the values
+        of these items that Zabbix (through its proxy, if any) already collected,
+        so it works for routers the frontend cannot reach directly. The neighbor
+        IP is resolved to a monitored host; a neighbor that is not monitored
+        (an ISP peer, the far end of a tunnel) appears as a ghost endpoint.
+
+        What it collects (parsed by OspfNeighborParser):
+          ospfNbrState  1.3.6.1.2.1.14.10.1.6   index = NbrIP + AddressLessIndex,
+                                                 value = state (8 = full)
+          ospfNbrRtrId  1.3.6.1.2.1.14.10.1.3   same index, value = neighbor
+                                                 router-id
+          ospfRouterId  1.3.6.1.2.1.14.1.1.0    this device's own router-id
+
+        Only state 8 (full) counts as an adjacency. On a broadcast segment two
+        DROTHER routers are only twoWay (4) with each other and full with the DR,
+        so taking full draws the correct star through the DR rather than false
+        direct edges between DROTHERs. Point-to-point links are always full.
+
+        Standards-based (OSPF-MIB RFC 1850); no external collector needed.
+      groups:
+        - name: Templates/Network devices
+      macros:
+        - macro: '{$NT.OSPF.INTERVAL}'
+          value: 5m
+          description: 'Polling interval of the OSPF neighbor walks. OSPF neighbor state changes slowly, so a few minutes is plenty; two small text items per router.'
+      items:
+        - uuid: 6e9b5b5529d140b28b0e7b6d664b1bfb
+          name: 'OSPF: neighbor state (SNMP walk)'
+          type: SNMP_AGENT
+          snmp_oid: 'walk[1.3.6.1.2.1.14.10.1.6]'
+          key: nt.ospf.nbr.state
+          delay: '{$NT.OSPF.INTERVAL}'
+          history: 1d
+          value_type: TEXT
+          description: |
+            ospfNbrState (1.3.6.1.2.1.14.10.1.6): the OSPF neighbor state table.
+            The neighbor IP is the first four index octets, the value is the state
+            (1 down, 2 attempt, 3 init, 4 twoWay, 5 exchangeStart, 6 exchange,
+            7 loading, 8 full). The module keeps only state 8 (full) - a real
+            adjacency - and ignores the transient and twoWay states.
+        - uuid: 448cab347f174ee8b075b65cb36fdea1
+          name: 'OSPF: neighbor router-id (SNMP walk)'
+          type: SNMP_AGENT
+          snmp_oid: 'walk[1.3.6.1.2.1.14.10.1.3]'
+          key: nt.ospf.nbr.rtrid
+          delay: '{$NT.OSPF.INTERVAL}'
+          history: 1d
+          value_type: TEXT
+          description: |
+            ospfNbrRtrId (1.3.6.1.2.1.14.10.1.3): the neighbor's OSPF router-id,
+            indexed the same as the state table. Used to label a ghost endpoint
+            (a neighbor that is not a monitored host) by its router-id. Optional:
+            without it an unresolved neighbor is labelled by its IP.
+        - uuid: 1ea5592c8f57494d81e4243828546c28
+          name: 'OSPF: router-id (SNMP)'
+          type: SNMP_AGENT
+          snmp_oid: '1.3.6.1.2.1.14.1.1.0'
+          key: nt.ospf.routerid
+          delay: '{$NT.OSPF.INTERVAL}'
+          history: 1d
+          value_type: TEXT
+          description: |
+            ospfRouterId (1.3.6.1.2.1.14.1.1.0): this device's own OSPF router-id.
+            Lets the module tie the two ends of a link together by router-id when
+            the neighbor IP alone is ambiguous. Optional.

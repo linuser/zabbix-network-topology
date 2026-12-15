@@ -1685,6 +1685,52 @@ check('Parser: Port 13 Id',       $pw['13']['id']      ?? null, 'Ethernet3/1');
 check('Parser: Port 13 Desc',     $pw['13']['desc']    ?? null, 'Uplink to peer');
 check('Parser: Port 9 Id',        $pw['9']['id']       ?? null, 'Eth1/2');
 
+// ── #36: zweiteiliger lldpRemTable-Index, Port HINTEN (BDCOM S2900) ─────────
+//
+// Manche Firmware laesst den TimeMark weg UND legt den Rest port-LAST aus:
+// <Zeilennr>.<lokalerPort> statt <lokalerPort>.<RemIndex>. Die erste Komponente
+// ist dann ein 1..N-Zaehler, der zu keinem Interface aufloest ("Port 6"). Der
+// Diskriminator ist die lldpLocPortTable: welche Komponente dort als lokaler
+// Port steht, ist die echte. Struktur aus dem Walk zu #36; Werte erfunden.
+echo "\n  #36: zweiteiliger Index port-LAST ueber die lokale Tabelle aufloesen\n\n";
+$h36  = ['bd' => ['host' => 'core-bd', 'name' => 'Core BDCOM'],
+         'r5' => ['host' => 'r5-02',   'name' => 'R5-02']];
+// Nachbar auf lokalem Port 329 (= ifIndex TGigaEthernet4/16); die fuehrende 11
+// ist nur die Zeilennummer. Ohne Fix gewinnt die 11 -> "Port 11".
+$raw36   = [['hostid' => 'bd', 'key_' => 'lldpRemSysName[11.329]', 'lastvalue' => 'r5-02', 'src' => 'lldp']];
+$names36 = ['bd' => ['329' => 'TGigaEthernet4/16', '264' => 'TGigaEthernet3/15']];
+$loc36   = ['bd' => [
+    '329' => ['subtype' => 5, 'id' => 'TGi4/16', 'desc' => 'TGigaEthernet4/16'],
+    '264' => ['subtype' => 5, 'id' => 'TGi3/15', 'desc' => 'TGigaEthernet3/15'],
+]];
+$e36 = findEdge(LldpEdgeBuilder::build($h36, $raw36, port_names: $names36, lldp_local: $loc36)['edges'], 'bd', 'r5');
+check('BDCOM: zweite Komponente ist der lokale Port (ifIndex 329)', $e36['port_idx']['bd'] ?? null, '329');
+check('BDCOM: Label ist der echte Portname, nicht "Port 11"',       $e36['ports']['bd']    ?? null, 'TGigaEthernet4/16');
+
+// (b) OHNE Tabelle: rueckwaertskompatibel -> erste Komponente bleibt (der Bug,
+//     hier als Legacy-Verhalten festgenagelt, damit der Fix nur mit Tabelle greift).
+$eLeg36 = findEdge(LldpEdgeBuilder::build($h36, $raw36, port_names: $names36)['edges'], 'bd', 'r5');
+check('BDCOM ohne Tabelle: erste Komponente bleibt (11)',           $eLeg36['port_idx']['bd'] ?? null, '11');
+
+// (c) Gegenprobe port-FIRST (TP-Link JetStream #15): 25.1, lokaler Port 25 vorn.
+//     Erste Komponente steht in der Tabelle, zweite nicht -> erste gewinnt.
+$h36b   = ['tp' => ['host' => 'tp-sw', 'name' => 'TP-Link'], 'pr' => ['host' => 'peer', 'name' => 'Peer']];
+$raw36b = [['hostid' => 'tp', 'key_' => 'lldpRemSysName[25.1]', 'lastvalue' => 'peer', 'src' => 'lldp']];
+$loc36b = ['tp' => ['25' => ['subtype' => 5, 'id' => 'Gi0/25', 'desc' => '']]];
+$e36b = findEdge(LldpEdgeBuilder::build($h36b, $raw36b,
+                   port_names: ['tp' => ['25' => 'Gi0/25']], lldp_local: $loc36b)['edges'], 'tp', 'pr');
+check('port-first (#15): erste Komponente bleibt der lokale Port (25)', $e36b['port_idx']['tp'] ?? null, '25');
+check('port-first (#15): Label ist Gi0/25',                             $e36b['ports']['tp']    ?? null, 'Gi0/25');
+
+// (d) Gegenprobe CDP: die zweite Komponente faellt NICHT unter die Regel, auch
+//     wenn sie zufaellig in der lldpLocPortTable steht — CDPs erste Komponente
+//     ist immer der ifIndex. Hier 500.329 mit Tabelle fuer 329 -> 500 gewinnt.
+$h36c   = ['cx' => ['host' => 'cx-sw', 'name' => 'Cisco'], 'pr' => ['host' => 'peer', 'name' => 'Peer']];
+$raw36c = [['hostid' => 'cx', 'key_' => 'cdpCacheDeviceId[500.329]', 'lastvalue' => 'peer', 'src' => 'cdp']];
+$loc36c = ['cx' => ['329' => ['subtype' => 5, 'id' => 'TGi4/16', 'desc' => 'TGigaEthernet4/16']]];
+$e36c = findEdge(LldpEdgeBuilder::build($h36c, $raw36c, lldp_local: $loc36c)['edges'], 'cx', 'pr');
+check('CDP: erste Komponente bleibt der ifIndex (500), Tabelle ignoriert', $e36c['port_idx']['cx'] ?? null, '500');
+
 echo "\n", $failures === 0
     ? "=== ALLE TESTS PASS ===\n"
     : "=== {$failures} TEST(S) FEHLGESCHLAGEN ===\n";

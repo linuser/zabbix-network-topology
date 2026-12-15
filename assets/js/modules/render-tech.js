@@ -14,7 +14,7 @@
 // State (Modul-privat):
 //   _posSaveTimer — debounce-Timer für drag-save
 
-import { esc, isDark, clearWrap, refreshIntervallMs, refreshLabel } from './utils.js';
+import { esc, isDark, clearWrap, refreshIntervallMs, refreshLabel, structSig } from './utils.js';
 import { t } from './i18n.js';
 import { primaryGroup, SEV_COL, statusColor } from './severity.js';
 import { makeNodeImage, clearImgCache } from './icons.js';
@@ -23,14 +23,16 @@ import {
     loadGroupOpen, toggleGroupOpen,
     loadBundleMode, loadBundleOpen, toggleBundleOpen,
     loadPositions, savePositions, loadPinned, loadNotes, loadLinks, addLink,
+    savePinned, saveNote, setLinks, defaultLinkScope,
     loadLayout, loadTapholdMs, nodeSizeFactor
 } from './storage.js';
 import { aggregateByGroup, aggregateEndpoints, aggregateHostingChildren } from './aggregation.js';
-import { configureLayoutHistory, syncLayoutHistoryNodes, markBeforeDrag, commitDrag } from './layout-history.js';
+import { configureLayoutHistory, syncLayoutHistoryNodes, markBeforeDrag, commitDrag, recordBefore } from './layout-history.js';
 import { applyHighlight, resetHighlight, getActiveHighlightId } from './highlight.js';
 import { isPathActive, clearPathState } from './path-highlight.js';
 import { clearSimulation, isSimActive, recomputeSimulation } from './whatif.js';
 import { clearRootCause, isRootCauseActive, runRootCause } from './root-cause.js';
+import { clearIncident } from './incident-mode.js';
 import { applyPortLabels } from './port-labels.js';
 import { notifyTopoChanges } from './topo-notify.js';
 import { showTip, hideTip, moveTip, showEdgeTip } from './tooltip.js';
@@ -51,15 +53,19 @@ import { collapseLeaves, bindCollapse, leafCandidates, collapsePref,
          COLLAPSE_SCHWELLE } from './collapse-leaves.js';
 import { buildLayoutConfig, letzterLayoutGrund } from './layouts.js';
 import { buildCytoscapeStyle } from './render-tech-style.js';
-import { injectInternetCloud, injectGhostNodes, buildNodeElements, buildEdgeElements, tagWlanAp, measuredEdgeStatus, edgeStatusKey } from './build-elements.js';
+import { injectInternetCloud, injectGhostNodes, injectOspfGhosts, injectBgpGhosts, buildNodeElements, buildEdgeElements, tagWlanAp, measuredEdgeStatus, edgeStatusKey } from './build-elements.js';
 import { isFocusActive, filterToFocus, dropFocus, renderFocusBanner } from './focus-mode.js';
 import { initClientFocus, revealClientsOf, hideAllClients, isClientNode } from './client-focus.js';
 import { toast, toastTruncatedOnce } from './toast.js';
 import { fetchJson } from './http.js';
 import { setupGroupHulls, destroyGroupHulls } from './group-hulls.js';
 import { runGroupClusterLayout } from './group-cluster-layout.js';
-import { NT_GROUP_CLUSTER_KEY, loadGhostMode, loadRings, loadExpected, loadVlanFilter } from './storage.js';
+import { NT_GROUP_CLUSTER_KEY, loadGhostMode, loadRings, loadExpected, loadVlanFilter, loadFdb, loadOspf, loadBgp, loadIp, loadSpof, loadResilience, loadFailureCompare, loadProxyView } from './storage.js';
 import { applyRings } from './rings.js';
+import { applySpof } from './spof.js';
+import { applyResilience } from './resilience.js';
+import { showFailureCompare } from './failure-compare.js';
+import { applyProxyView } from './proxy-view.js';
 import { applyExpected } from './expected-links.js';
 import { applyVlanFilter } from './vlan-filter.js';
 import { perfBegin, perfMark } from './perf.js';
@@ -282,6 +288,38 @@ export function render(wrap, nodes, edges, dataUrl) {
     } catch (e) {}
     const perfMode = _perfPref !== null ? _perfPref : (nodes.length >= PERF_THRESHOLD);
     window._ntPerfMode = perfMode;
+    // FDB-abgeleitete Kanten vor dem Kantenbau synchronisieren: build-elements
+    // baut sie nur, wenn der Toggle an ist (sonst gar nicht im Graphen). Hier
+    // gesetzt, damit JEDER Renderpfad — erster Aufbau wie Re-Render nach dem
+    // Toggle — den gespeicherten Stand ehrt.
+    window._ntFdbOn = loadFdb();
+    window._ntOspfOn = loadOspf();
+
+    // §71 OSPF-Fernenden (Inkrement 3): ferne L3-Peers ohne eigenen Host als
+    // Geisterknoten einblenden — aber NUR, wenn das OSPF-Overlay an ist. Sonst
+    // zeigte die Karte den Rand des Backbones, obwohl der Nutzer die L3-Sicht
+    // ausgeschaltet hat. Nach der LLDP-Geister-/Buendel-Stufe, damit die
+    // Fernenden nicht mit eingebuendelt werden (sie sind Backbone, kein Blatt).
+    if (window._ntOspfOn) {
+        const _far = (window._ntLastData && window._ntLastData.ospf_far_peers) || [];
+        const withOspfGhosts = injectOspfGhosts(nodes, edges, _far);
+        nodes = withOspfGhosts.nodes;
+        edges = withOspfGhosts.edges;
+    }
+
+    // §71 BGP-Fernenden: der Zwilling — ferne BGP-Peers (fremdes AS/ISP) als
+    // Geister, nur wenn das BGP-Overlay an ist.
+    window._ntBgpOn = loadBgp();
+    if (window._ntBgpOn) {
+        const _bfar = (window._ntLastData && window._ntLastData.bgp_far_peers) || [];
+        const withBgpGhosts = injectBgpGhosts(nodes, edges, _bfar);
+        nodes = withBgpGhosts.nodes;
+        edges = withBgpGhosts.edges;
+    }
+    // IP/ARP-Overlay: nur ein Toggle. Die Kanten liegen schon in edges
+    // (_type 'ip'); die Kanten-Verzweigung gated sie an window._ntIpOn. KEINE
+    // Geister-Injektion — ARP-Fernende sind Endgeraete, keine Peers.
+    window._ntIpOn = loadIp();
 
     // UniFi-Client -> AP-Namen auf die Rohknoten schreiben, bevor die Knoten-
     // Elemente gebaut werden (Tooltip/Detail lesen n.wlan_ap).
@@ -294,6 +332,7 @@ export function render(wrap, nodes, edges, dataUrl) {
     if (window._ntCy)           { try { clearPathState(window._ntCy); } catch (e) {}
                                   try { clearSimulation(window._ntCy); } catch (e) {}
                                   try { clearRootCause(window._ntCy); } catch (e) {}
+                                  try { clearIncident(window._ntCy); } catch (e) {}
                                   try { window._ntCy.destroy(); } catch (e) {} window._ntCy = null; }
     window._ntToolbarDone = false;
     const oldSev    = document.getElementById('nt-sev-filter');   if (oldSev)    oldSev.remove();
@@ -523,6 +562,9 @@ export function render(wrap, nodes, edges, dataUrl) {
                 const eid2 = 'ml_' + t + '_' + s;
                 if (!cy.getElementById(eid).length && !cy.getElementById(eid2).length) {
                     const ml = edgeLabel(cy, s, t);
+                    // Vorzustand fuer Undo sichern, BEVOR der Link entsteht —
+                    // ein Undo entfernt ihn dann wieder (Kante + Speicher).
+                    recordBefore(cy);
                     // addLink schreibt optimistisch auf den Server und liefert
                     // die Ebene zurueck, in der die Kante gelandet ist —
                     // geteilt (Super-Admin) oder persoenlich. Die Farbe haengt
@@ -698,6 +740,15 @@ export function render(wrap, nodes, edges, dataUrl) {
     // Paar statt N parallelen). Nur Styling, keine Layout-Abhaengigkeit.
     if (loadRings()) applyRings(cy);
 
+    // SPOF-/Redundanz-Hervorhebung, wenn der Toggle an ist. Wie die Ringe NACH
+    // applyBundleView (ein Trunk-Paar statt N parallelen Kanten -> ein LAG zaehlt
+    // nicht faelschlich als Bruecke).
+    if (loadSpof()) applySpof(cy);
+
+    // Node-Resilience-Ampel, wenn der Toggle an ist. NACH applyBundleView wie
+    // SPOF/Ringe (ein LAG = ein Pfad, nicht zwei).
+    if (loadResilience()) applyResilience(cy);
+
     // Soll/Ist-Overlay (nt:expect): abweichende erwartete Kanten einzeichnen,
     // wenn der Toggle an ist. NACH applyBundleView wie die Ringe.
     if (loadExpected()) applyExpected(cy);
@@ -707,6 +758,14 @@ export function render(wrap, nodes, edges, dataUrl) {
     // VLAN-Daten tragen. Ohne VLAN-Daten ist der gespeicherte Wert leer.
     const _vlanSel = loadVlanFilter();
     if (_vlanSel) applyVlanFilter(cy, _vlanSel);
+
+    // Proxy-Perspektive: Tint nach Mess-Richtung + blinde Flecken.
+    if (loadProxyView()) applyProxyView(cy);
+
+    // Ausfallvergleich GANZ zuletzt unter den Overlays: er dunkelt die uebrige
+    // Karte ab und setzt ein eigenes Banner, soll also auf SPOF/Resilience/
+    // Expected/VLAN liegen, nicht unter ihnen.
+    if (loadFailureCompare()) showFailureCompare(cy);
 
     // Blaetter einklappen. NACH applyBundleView, weil das Buendeln
     // entscheidet, wie viele Kanten ein Knoten sichtbar hat — und damit, ob
@@ -794,13 +853,102 @@ export function render(wrap, nodes, edges, dataUrl) {
         });
     })();
 
-    // ── Undo/Redo der Anordnung ────────────────────────────────────────────
+    // ── Undo/Redo der Karten-Bearbeitung ───────────────────────────────────
     // Persistenz wie der Auto-Save unten: in focus mode NICHT speichern (dort
     // ist die Anordnung bewusst fluechtig). Reset der Historie nur bei echtem
     // Ansichtswechsel (andere Knotenmenge) — ein In-Place-Refresh laesst sie
     // stehen. grab merkt sich den Vor-Drag-Zustand, dragfree sichert ihn.
+    //
+    // EXTRAS — Pins, Notizen, manuelle Links — kommen ueber configureLayoutHistory
+    // dazu. read() liest den aktuellen Zustand als reinen, vergleichbaren Wert;
+    // apply() gleicht die Karte DIFFERENZBASIERT darauf ab (nur Geaendertes wird
+    // angefasst UND gespeichert, sonst loeste ein reines Positions-Undo einen
+    // Pin-/Notiz-/Link-Schreibvorgang aus); equal() sagt, ob zwei Zustaende
+    // gleich sind. Links nur in der SCHREIBBAREN Ebene des Nutzers
+    // (defaultLinkScope) — ein Undo fasst nie die geteilte Karte eines anderen an.
+    function histReadExtras(cyInst) {
+        const pin = [];
+        const note = {};
+        cyInst.nodes('[!isGroup]').forEach(function(n) {
+            const id = String(n.id());
+            if (n.data('pinned')) pin.push(id);
+            const nt = n.data('note');
+            if (nt) note[id] = String(nt);
+        });
+        pin.sort();
+        const scope = defaultLinkScope();
+        const links = loadLinks()
+            .filter(function(l) { return (l.scope || 'personal') === scope; })
+            .map(function(l) { return { s: String(l.s), t: String(l.t) }; });
+        return { pin: pin, note: note, links: links, scope: scope };
+    }
+    function histEqualExtras(a, b) {
+        if (!a || !b) return a === b;
+        if (a.pin.length !== b.pin.length) return false;
+        for (let i = 0; i < a.pin.length; i++) { if (a.pin[i] !== b.pin[i]) return false; }
+        const ak = Object.keys(a.note), bk = Object.keys(b.note);
+        if (ak.length !== bk.length) return false;
+        for (let i = 0; i < ak.length; i++) { const k = ak[i]; if (a.note[k] !== b.note[k]) return false; }
+        if (a.links.length !== b.links.length) return false;
+        const setA = {};
+        a.links.forEach(function(l) { setA[l.s + '|' + l.t] = 1; });
+        for (let i = 0; i < b.links.length; i++) { if (!setA[b.links[i].s + '|' + b.links[i].t]) return false; }
+        return true;
+    }
+    function histApplyExtras(cyInst, ex) {
+        if (!ex) return;
+        const wantPin = {};
+        ex.pin.forEach(function(id) { wantPin[id] = 1; });
+        let pinChanged = false;
+        const dirty = [];
+        cyInst.nodes('[!isGroup]').forEach(function(n) {
+            const id = String(n.id());
+            const wantP = !!wantPin[id];
+            if (!!n.data('pinned') !== wantP) {
+                n.data('pinned', wantP);
+                if (wantP) n.lock(); else n.unlock();
+                pinChanged = true;
+                dirty.push(n);
+            }
+            const curNote = n.data('note') ? String(n.data('note')) : '';
+            const wantN = ex.note[id] ? String(ex.note[id]) : '';
+            if (curNote !== wantN) {
+                n.data('note', wantN);
+                if (!isFocusActive()) saveNote(id, wantN);
+                dirty.push(n);
+            }
+        });
+        // Pins werden gesammelt gespeichert (savePinned liest den ganzen Graphen);
+        // in focus mode nicht, wie der Pin-Toggle im Kontextmenue.
+        if (pinChanged && !isFocusActive()) savePinned(cyInst);
+        if (dirty.length) {
+            // Pin-/Notiz-Badge neu zeichnen — dasselbe Muster wie das Kontextmenue.
+            clearImgCache();
+            dirty.forEach(function(n) { n.data('bgImage', makeNodeImage(n.data())); });
+        }
+        // Manuelle Links differenzbasiert — nur die schreibbare Ebene, und in
+        // focus mode gar nicht (dort ist alles fluechtig und loadLinks/setLinks
+        // bezoege sich nicht auf den Ausschnitt).
+        if (!isFocusActive()) {
+            const scope = ex.scope || defaultLinkScope();
+            const cur = loadLinks()
+                .filter(function(l) { return (l.scope || 'personal') === scope; })
+                .map(function(l) { return { s: String(l.s), t: String(l.t) }; });
+            const wantSet = {};
+            ex.links.forEach(function(l) { wantSet[l.s + '|' + l.t] = 1; });
+            let differ = cur.length !== ex.links.length;
+            if (!differ) { for (let i = 0; i < cur.length; i++) { if (!wantSet[cur[i].s + '|' + cur[i].t]) { differ = true; break; } } }
+            if (differ) {
+                setLinks(ex.links.map(function(l) { return { s: l.s, t: l.t, scope: scope }; }), scope);
+                cyInst.edges('[id^="ml_"]').remove();
+                applyManualLinks(cyInst);
+                refreshKpi();
+            }
+        }
+    }
     configureLayoutHistory({
-        persist: function(cyInst) { if (!isFocusActive()) savePositions(cyInst); }
+        persist: function(cyInst) { if (!isFocusActive()) savePositions(cyInst); },
+        extras: { read: histReadExtras, apply: histApplyExtras, equal: histEqualExtras }
     });
     syncLayoutHistoryNodes(cy);
     cy.on('grab', 'node[!isGroup]', function() { markBeforeDrag(cy); });
@@ -855,7 +1003,11 @@ export function render(wrap, nodes, edges, dataUrl) {
                 applyTrafficHeatmap(window._ntCy);
                 applyPortLabels(window._ntCy);
                 if (loadRings()) applyRings(window._ntCy);
+                if (loadSpof()) applySpof(window._ntCy);
+                if (loadResilience()) applyResilience(window._ntCy);
                 if (loadExpected()) applyExpected(window._ntCy);
+                if (loadProxyView()) applyProxyView(window._ntCy);
+                if (loadFailureCompare()) showFailureCompare(window._ntCy);
                 perfMark('post-layout overlays done (traffic/labels/rings) — map usable');
             }
         }, 250);
@@ -870,11 +1022,30 @@ export function render(wrap, nodes, edges, dataUrl) {
     }
     if (window._ntRefreshTimer) clearInterval(window._ntRefreshTimer);
     _clearRefreshWarn();   // frischer Render → Refresh-Fehler-Status zuruecksetzen
-    window._ntRefreshTimer = setInterval(function() {
+    // Rendergeneration: jeder render()-Lauf bekommt eine fortlaufende Nummer
+    // (Review 5.6.40, P2-b). Eine verspaetete Antwort aus einem FRUEHEREN Lauf
+    // (Tabwechsel raus und zurueck -> neuer render(), neues _ntCy) wird an der
+    // Generation erkannt und verworfen, statt im neuen Graphen zu landen. Die
+    // alte Instanzpruefung (_ntCy) allein reicht nicht: nach "raus+zurueck" ist
+    // _ntCy wieder da, nur eben ein anderer.
+    const _renderGen = (window._ntRenderGen = (window._ntRenderGen || 0) + 1);
+    // Struktur-Signatur dieses Stands merken (P2-a). Der Refresh vergleicht die
+    // eingehende Payload dagegen; nur bei Aenderung wird neu gerendert.
+    window._ntLastData = window._ntLastData || {};
+    window._ntLastData.structSig = structSig(nodes, edges);
+    // Hoechstens EIN Abruf pro Lauf gleichzeitig (P2-b). Closure-lokal, also je
+    // render() eigen — kein Cross-Generation-Leck ueber ein globales Flag.
+    let _inFlight = false;
+    const _timerId = window._ntRefreshTimer = setInterval(function() {
+        // Stale-Interval (ein neuerer render() lief): sich selbst beenden. NICHT
+        // window._ntRefreshTimer clearen — das ist dann schon der neue Timer.
+        if (_renderGen !== window._ntRenderGen) { clearInterval(_timerId); return; }
         if (window._ntRefreshOn === false || !window._ntCy) return;
         // Pause waehrend Drag — sonst zerlegt der Refresh den User-Workflow
         // (Position springt zurueck weil neue Daten alte Positionen ueberschreiben).
         if (window._ntDragActive) return;
+        if (_inFlight) return;   // vorheriger Abruf dieses Laufs noch unterwegs
+        _inFlight = true;
         fetchJson(dataUrl, {
             credentials: 'same-origin',
             headers: { 'X-Requested-With': 'XMLHttpRequest' }
@@ -898,18 +1069,45 @@ export function render(wrap, nodes, edges, dataUrl) {
                         || (window._ntCy.destroyed && window._ntCy.destroyed())) {
                     return;
                 }
+                // Verspaetete Antwort aus einem aelteren Renderlauf verwerfen
+                // (P2-b). Nach der Instanzpruefung oben, weil _ntCy inzwischen
+                // ein ANDERER Graph sein kann (Tabwechsel raus und zurueck).
+                if (_renderGen !== window._ntRenderGen) return;
 
                 _markRefresh(true);
                 window._ntLastData = window._ntLastData || {};
                 window._ntLastData.nodes = data.nodes;
                 window._ntLastData.edges = data.edges || [];
                 window._ntLastData.lldp_quality = data.lldp_quality || [];
+                // Ferne OSPF-Peers MIT uebernehmen, damit die Geister-Fernenden
+                // nach einem Auto-Refresh nicht am Erstaufruf haengenbleiben.
+                window._ntLastData.ospf_far_peers = data.ospf_far_peers || [];
+                window._ntLastData.bgp_far_peers = data.bgp_far_peers || [];
+                // expected_links MIT uebernehmen (P2-a): die Soll/Ist-Pille liest
+                // _ntLastData.expected_links (kpi.js). Fehlte das hier, hing sie
+                // trotz erfolgreicher Refreshes am Wert des Erstaufrufs — ein
+                // zwischenzeitlich umgestecktes Kabel blieb unsichtbar.
+                window._ntLastData.expected_links = data.expected_links || null;
                 notifyTopoChanges(data.topo_changes);
                 // In Group-View komplett re-rendern (Aggregate können sich
                 // strukturell ändern, In-Place-Update wäre fragil)
                 let inGroupView = false;
                 try { inGroupView = localStorage.getItem(NT_GROUP_VIEW_KEY) === '1'; } catch (e) {}
                 if (inGroupView) {
+                    render(wrap, data.nodes.slice(), (data.edges || []).slice(), dataUrl);
+                    return;
+                }
+                // Strukturaenderung im Nicht-Gruppenmodus (P2-a): kam ein Host
+                // oder Kabel dazu/weg, reicht der In-Place-Update unten NICHT —
+                // er fasst nur bestehende Knoten an, neue/entfernte Elemente
+                // warteten sonst auf einen manuellen Voll-Render, und die Karte
+                // wich von der Aenderungsmeldung ab. Signatur gegen den letzten
+                // Stand pruefen; nur bei Aenderung kontrolliert neu rendern
+                // (render() liest gespeicherte Positionen/Pins -> die bleiben;
+                // Zoom/Pan kann sich wie im Gruppenmodus neu setzen). Bei
+                // gleicher Signatur bleibt es beim billigen In-Place-Update.
+                const _newSig = structSig(data.nodes, data.edges);
+                if (_newSig !== (window._ntLastData.structSig || '')) {
                     render(wrap, data.nodes.slice(), (data.edges || []).slice(), dataUrl);
                     return;
                 }
@@ -980,8 +1178,14 @@ export function render(wrap, nodes, edges, dataUrl) {
                 // Aktive Root-Cause-Analyse mit frischen Offline-Flags neu
                 // rechnen (nicht-verbose: keine Toast-Flut alle 30s).
                 if (isRootCauseActive()) runRootCause(window._ntCy, false);
+                // Soll/Ist-Overlay mit den frischen expected_links nachziehen
+                // (P2-a) — die KPI-Zahl kommt ueber updateKpi schon aus dem
+                // aktualisierten _ntLastData, die eingezeichneten Soll-Kanten
+                // brauchen den Re-Apply.
+                if (loadExpected()) applyExpected(window._ntCy);
             })
-            .catch(function(err) { _markRefresh(false, err); });   // Netz-/HTTP-/Parse-Fehler → Badge
+            .catch(function(err) { _markRefresh(false, err); })   // Netz-/HTTP-/Parse-Fehler → Badge
+            .finally(function() { _inFlight = false; });   // Abruf dieses Laufs beendet (P2-b)
     }, _refreshMs);
 
     perfMark('render() synchronous end (layout/overlays follow async)');

@@ -42,6 +42,52 @@ namespace Modules\NetworkTopology\Topology;
 class TopoDiff {
 
     /**
+     * Nur die GEMESSENEN Kanten — FDB-Schaetzungen raus.
+     *
+     * WARUM (Review 5.6.40, P1-a/P1-b)
+     * --------------------------------
+     * Der FDB-Slice haengt abgeleitete Kanten (src:['fdb'], _type 'fdb') an
+     * dasselbe Kantenarray wie die gemessenen Kabel. Das ist fuer die KARTE
+     * richtig (der Nutzer schaltet sie per Toggle ein), aber falsch fuer jeden
+     * Verbraucher, der ueber physische Topologie urteilt:
+     *
+     *   - der physische Diff (topo_changes + Topologie-Sender): eine gealterte
+     *     FDB-Schaetzung meldet sonst ein "entferntes Kabel", und ein
+     *     Quellenwechsel FDB -> LLDP fuer dasselbe Paar ein "Umstecken";
+     *   - die Historie-Snapshots: die Zeitreise zeigte Schaetzungen sonst als
+     *     historische Kabel;
+     *   - die Alarm-API (Root-Cause, Hop-Scope, ausgegebene Kanten): eine
+     *     einzige einseitige Schaetzung zog in der Gegenprobe einen Router in
+     *     die 1-Hop-Antwort und kippte das Urteil von 'high' auf 'medium'.
+     *
+     * Eine FDB-Schaetzung ist eine Erreichbarkeits-Vermutung, kein Kabel — sie
+     * darf die Alarmkorrelation nicht beeinflussen, solange niemand sie
+     * ausdruecklich dafuer waehlt. Die Karte baut ihre eigene FDB-Darstellung
+     * aus dem ungefilterten Kantenarray; dieser Helfer ist fuer alle anderen.
+     *
+     * @param array $edges  Kanten-Records mit optionalem '_type'/'src'
+     * @return array        dieselben Kanten ohne die FDB-abgeleiteten
+     */
+    public static function physicalOnly(array $edges): array {
+        return array_values(array_filter($edges, static function($e) {
+            // FDB ist geschaetzt, OSPF/BGP/IP sind Layer 3 — nichts davon ist
+            // ein Kabel, keines gehoert in den physischen Diff / die
+            // Alarm-Korrelation.
+            $type = $e['_type'] ?? '';
+            if ($type === 'fdb' || $type === 'ospf' || $type === 'bgp' || $type === 'ip') {
+                return false;
+            }
+            // Doppelter Boden: auch an src:['fdb'|'ospf'|'bgp'|'ip'] erkennen, falls _type fehlt.
+            $src = $e['src'] ?? null;
+            if (is_array($src) && count($src) === 1
+                    && in_array($src[0] ?? '', ['fdb', 'ospf', 'bgp', 'ip'], true)) {
+                return false;
+            }
+            return true;
+        }));
+    }
+
+    /**
      * Baut den Vergleichsstand aus den Kanten.
      *
      * @param array    $edges       Kanten wie von LldpEdgeBuilder
@@ -83,6 +129,84 @@ class TopoDiff {
             ];
         }
 
+        return $out;
+    }
+
+    /**
+     * Kompaktform fuer die Persistenz in einem Trapper-Item (Zabbix-History).
+     *
+     * WARUM NICHT DIE SNAPSHOT-FORM DIREKT SPEICHERN
+     * ----------------------------------------------
+     * snapshot() traegt die Labels JE KANTE ('a','b'). In einem grossen Netz
+     * steht derselbe Switch-Name dann an Dutzenden Kanten — und das Ziel ist
+     * ein Text-Item, dessen History-Wert begrenzt ist. Deshalb wandern die
+     * Labels EINMAL je Host nach 'h', die Kante traegt nur noch Ports/ifIndex.
+     * Die Host-IDs stehen ohnehin schon im Schluessel ("idA|idB[#sfx]"), aus
+     * dem expand() die Labels wieder zuordnet.
+     *
+     * Rein und testbar; die eigentliche Kompression (gzip/base64) macht der
+     * Sender an der Speichergrenze, nicht diese Methode.
+     *
+     * @param array $snapshot  Ergebnis von snapshot()
+     * @return array{h: array<string,string>, e: array<string,array>}
+     */
+    public static function compact(array $snapshot): array {
+        $h = [];
+        $e = [];
+        foreach ($snapshot as $k => $entry) {
+            if (!is_array($entry)) {
+                continue;
+            }
+            // 'a' gehoert zu ids[0], 'b' zu ids[1] — das Paar ist in snapshot()
+            // sortiert, der Schluessel traegt es in derselben Reihenfolge.
+            $ids = explode('|', self::pairKey((string) $k));
+            $id0 = $ids[0] ?? '';
+            $id1 = $ids[1] ?? '';
+            if ($id0 !== '' && !isset($h[$id0])) {
+                $h[$id0] = (string) ($entry['a'] ?? '');
+            }
+            if ($id1 !== '' && !isset($h[$id1])) {
+                $h[$id1] = (string) ($entry['b'] ?? '');
+            }
+            $e[(string) $k] = [
+                (string) ($entry['pa'] ?? ''),
+                (string) ($entry['pb'] ?? ''),
+                (string) ($entry['ia'] ?? ''),
+                (string) ($entry['ib'] ?? ''),
+            ];
+        }
+        return ['h' => $h, 'e' => $e];
+    }
+
+    /**
+     * Gegenstueck zu compact(): die gespeicherte Kompaktform zurueck in die
+     * snapshot()-Form bringen, damit compare() sie unveraendert vergleichen
+     * kann. Labels kommen aus 'h' ueber die Host-IDs im Schluessel; fehlt ein
+     * Label (der Host war zum Snapshot-Zeitpunkt schon weg), bleibt es leer.
+     *
+     * @param array $compact  {h:{id:label}, e:{key:[pa,pb,ia,ib]}}
+     * @return array  snapshot()-Form: key => [a,b,pa,pb,ia,ib]
+     */
+    public static function expand(array $compact): array {
+        $h = is_array($compact['h'] ?? null) ? $compact['h'] : [];
+        $e = is_array($compact['e'] ?? null) ? $compact['e'] : [];
+        $out = [];
+        foreach ($e as $k => $fields) {
+            if (!is_array($fields)) {
+                continue;
+            }
+            $ids = explode('|', self::pairKey((string) $k));
+            $id0 = $ids[0] ?? '';
+            $id1 = $ids[1] ?? '';
+            $out[(string) $k] = [
+                'a'  => (string) ($h[$id0] ?? ''),
+                'b'  => (string) ($h[$id1] ?? ''),
+                'pa' => (string) ($fields[0] ?? ''),
+                'pb' => (string) ($fields[1] ?? ''),
+                'ia' => (string) ($fields[2] ?? ''),
+                'ib' => (string) ($fields[3] ?? ''),
+            ];
+        }
         return $out;
     }
 

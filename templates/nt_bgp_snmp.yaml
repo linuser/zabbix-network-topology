@@ -1,0 +1,105 @@
+zabbix_export:
+  version: '7.0'
+  template_groups:
+    - uuid: 7df96b18c230490a9a0a9e2307226338
+      name: Templates/Network devices
+  templates:
+    - uuid: 70c39475784e45d7ba7f1c781ddbc4fa
+      template: 'NT BGP by SNMP'
+      name: 'NT BGP by SNMP'
+      description: |
+        Collects BGP peer sessions of a router or L3 switch over SNMP for the
+        "Network Topology for Zabbix" frontend module, so the map can draw the
+        edges of the routing world: iBGP between your own routers, and above all
+        eBGP to foreign autonomous systems - the uplink to a provider, a peering
+        link. This is the companion to the OSPF template: where OSPF draws the
+        inside of a routing domain, BGP draws its borders.
+
+        Why it is needed: LLDP/CDP/UniFi tell the module about directly cabled
+        neighbors, OSPF about routed adjacencies inside the domain. A BGP session
+        is the relationship that most often crosses the edge of your own
+        monitoring - the far end is frequently an ISP peer with no monitored
+        host. The module draws BGP sessions as typed edges (src: ['bgp'])
+        alongside the cabled ones; a toggle shows/hides them, and they are kept
+        out of the physical-cable analyses (change diff, incident map, failure
+        compare), the same way the OSPF and FDB edges are. A peer that resolves
+        to no monitored host appears as a ghost endpoint labelled by its AS
+        number - "AS64501" tells an operator more than a bare IP.
+
+        As with OSPF/FDB/ARP, the module never does SNMP itself - it reads the
+        values of these items that Zabbix (through its proxy, if any) already
+        collected, so it works for routers the frontend cannot reach directly.
+
+        What it collects (parsed by BgpPeerParser):
+          bgpPeerState       1.3.6.1.2.1.15.3.1.2  index = peer IP (4 octets),
+                                                   value = state (6 = established)
+          bgpPeerRemoteAs    1.3.6.1.2.1.15.3.1.9  same index, value = peer AS
+          bgpPeerIdentifier  1.3.6.1.2.1.15.3.1.1  same index, value = peer
+                                                   router-id
+          bgpIdentifier      1.3.6.1.2.1.15.4.0    this device's own BGP router-id
+
+        Only state 6 (established) counts as a session; idle/connect/active/
+        opensent/openconfirm are a session coming up or broken, not a standing
+        neighbor relationship. The peer IP (the table index) resolves to a
+        monitored host by router-id first, then interface IP; an unresolved peer
+        (an ISP, the far side of a peering) becomes a ghost endpoint.
+
+        Standards-based (BGP4-MIB RFC 1657); no external collector needed.
+      groups:
+        - name: Templates/Network devices
+      macros:
+        - macro: '{$NT.BGP.INTERVAL}'
+          value: 5m
+          description: 'Polling interval of the BGP peer walks. BGP session state changes slowly, so a few minutes is plenty; three small text items per router.'
+      items:
+        - uuid: 08c5af105acc42d5867810a93be911a0
+          name: 'BGP: peer state (SNMP walk)'
+          type: SNMP_AGENT
+          snmp_oid: 'walk[1.3.6.1.2.1.15.3.1.2]'
+          key: nt.bgp.peer.state
+          delay: '{$NT.BGP.INTERVAL}'
+          history: 1d
+          value_type: TEXT
+          description: |
+            bgpPeerState (1.3.6.1.2.1.15.3.1.2): the BGP peer table. The peer IP
+            is the four index octets, the value is the state (1 idle, 2 connect,
+            3 active, 4 opensent, 5 openconfirm, 6 established). The module keeps
+            only state 6 (established) - a standing session - and ignores the
+            transient states.
+        - uuid: c59f42c594914071ac14f89adf21aa96
+          name: 'BGP: peer remote AS (SNMP walk)'
+          type: SNMP_AGENT
+          snmp_oid: 'walk[1.3.6.1.2.1.15.3.1.9]'
+          key: nt.bgp.peer.remoteas
+          delay: '{$NT.BGP.INTERVAL}'
+          history: 1d
+          value_type: TEXT
+          description: |
+            bgpPeerRemoteAs (1.3.6.1.2.1.15.3.1.9): the peer's autonomous-system
+            number, indexed the same as the state table. Used to label a ghost
+            endpoint (a peer that is not a monitored host) by its AS - the key
+            piece of BGP context. Optional.
+        - uuid: ca43ca55ef44450bbd09d768a0750719
+          name: 'BGP: peer router-id (SNMP walk)'
+          type: SNMP_AGENT
+          snmp_oid: 'walk[1.3.6.1.2.1.15.3.1.1]'
+          key: nt.bgp.peer.rtrid
+          delay: '{$NT.BGP.INTERVAL}'
+          history: 1d
+          value_type: TEXT
+          description: |
+            bgpPeerIdentifier (1.3.6.1.2.1.15.3.1.1): the peer's BGP router-id,
+            indexed the same as the state table. Lets the module tie the two ends
+            of an iBGP session together by router-id when the peer IP alone is
+            ambiguous. Optional.
+        - uuid: f24bf13c4a5942fea942a9b3a1236801
+          name: 'BGP: router-id (SNMP)'
+          type: SNMP_AGENT
+          snmp_oid: '1.3.6.1.2.1.15.4.0'
+          key: nt.bgp.routerid
+          delay: '{$NT.BGP.INTERVAL}'
+          history: 1d
+          value_type: TEXT
+          description: |
+            bgpIdentifier (1.3.6.1.2.1.15.4.0): this device's own BGP router-id.
+            Lets the module resolve an iBGP peer to this host by router-id. Optional.

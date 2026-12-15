@@ -1,0 +1,168 @@
+zabbix_export:
+  version: '7.0'
+  template_groups:
+    - uuid: 7df96b18c230490a9a0a9e2307226338
+      name: Templates/Network devices
+  templates:
+    - uuid: c60e803f4fb94995b79c731f59b4acb9
+      template: 'NT FDB by SNMP'
+      name: 'NT FDB by SNMP'
+      description: |
+        Collects the forwarding database (FDB) of a switch over SNMP for the
+        "Network Topology for Zabbix" frontend module. The module uses it for the
+        MAC/IP finder (the "🔎 MAC" toolbar button): type a MAC and it answers
+        which switch and port the device hangs off.
+
+        Why it is needed: a MAC sits in the FDB of EVERY switch on its path -- on
+        each one at the uplink port that faces the device. A raw FDB lookup
+        therefore returns several hits and no answer. The useful one is the
+        ACCESS port: the single port where the MAC lives that is not an uplink.
+        The module already knows which ports are switch-to-switch (from LLDP), so
+        it can make that distinction where a generic item cannot. It never does
+        SNMP itself -- it reads the values of these walk[] items that Zabbix
+        (through its proxy, if any) already collected, which is why it works for
+        switches behind a proxy the frontend cannot reach directly.
+
+        What it collects (four walk items, the module finds them by their fixed
+        keys and parses the walk text with FdbParser/FdbResolver):
+          dot1dTpFdbPort        1.3.6.1.2.1.17.4.3.1.2       MAC -> bridge-port (classic)
+          dot1qTpFdbPort        1.3.6.1.2.1.17.7.1.2.2.1.2   MAC -> bridge-port (per-VLAN)
+          dot1dBasePortIfIndex  1.3.6.1.2.1.17.1.4.1.2       bridge-port -> ifIndex
+          ifName                1.3.6.1.2.1.31.1.1.1.1       ifIndex -> port name
+
+        dot1dBasePortIfIndex is NOT optional and is the step that gets forgotten:
+        the FDB returns bridge-port numbers, and a bridge-port is not an ifIndex.
+        Without it a hit resolves only to a bridge-port number, not a port.
+        dot1q is enough on its own on VLAN-aware switches that fill only the
+        Q-BRIDGE FDB; dot1d is enough on classic switches; having both is fine,
+        the finder de-duplicates.
+
+        Usage:
+          - link it to SNMP switches whose access ports you want to search
+          - run tools/nt-fdb-probe.sh <ip> first to check a switch gives the
+            BRIDGE-MIB at all and that dot1dBasePortIfIndex is filled (it counts
+            entries, never prints MACs)
+          - the FDB ages (~300 s by default), so the finder always reports the
+            age of a hit; keep the history short (this is a snapshot, not a trend)
+
+        See docs/FDB-SETUP.md for the full writeup, including search-by-IP.
+        Standards-based (BRIDGE-MIB RFC 4188, Q-BRIDGE-MIB RFC 4363); no external
+        collector needed.
+      groups:
+        - name: Templates/Network devices
+      macros:
+        - macro: '{$NT.FDB.INTERVAL}'
+          value: 3m
+          description: 'Polling interval of the FDB walks. The FDB ages at ~300 s, so 2-5 min keeps the finder current without loading the switch. A single text item per table, so the per-switch cost is small.'
+      items:
+        - uuid: 13c3095eaa134f6b834d62275833c02d
+          name: 'FDB: dot1d bridge table (SNMP walk)'
+          type: SNMP_AGENT
+          snmp_oid: 'walk[1.3.6.1.2.1.17.4.3.1.2]'
+          key: nt.fdb.dot1d
+          delay: '{$NT.FDB.INTERVAL}'
+          history: 1d
+          value_type: TEXT
+          description: |
+            dot1dTpFdbPort (1.3.6.1.2.1.17.4.3.1.2): MAC -> bridge-port on a
+            classic (non-VLAN-aware) bridge. The MAC is the six index octets, the
+            value is the bridge-port number -- resolved to an ifIndex through
+            nt.fdb.baseport, then to a name through nt.fdb.ifname. An empty value
+            means the switch fills only the Q-BRIDGE FDB (see nt.fdb.dot1q) or has
+            no learned entries.
+        - uuid: 4f003d09623a40d0b5f7023b665f7d69
+          name: 'FDB: dot1q per-VLAN bridge table (SNMP walk)'
+          type: SNMP_AGENT
+          snmp_oid: 'walk[1.3.6.1.2.1.17.7.1.2.2.1.2]'
+          key: nt.fdb.dot1q
+          delay: '{$NT.FDB.INTERVAL}'
+          history: 1d
+          value_type: TEXT
+          description: |
+            dot1qTpFdbPort (1.3.6.1.2.1.17.7.1.2.2.1.2): MAC -> bridge-port on a
+            VLAN-aware bridge, indexed by VLAN + MAC. Many modern switches fill
+            only this table and leave the classic dot1d one empty. The same MAC on
+            one port in two VLANs is ONE place, not two -- the finder de-duplicates
+            by (host, port).
+        - uuid: 36ff21d9785043ec8f42de3d19ca6e6f
+          name: 'FDB: bridge-port to ifIndex (SNMP walk)'
+          type: SNMP_AGENT
+          snmp_oid: 'walk[1.3.6.1.2.1.17.1.4.1.2]'
+          key: nt.fdb.baseport
+          delay: '{$NT.FDB.INTERVAL}'
+          history: 1d
+          value_type: TEXT
+          description: |
+            dot1dBasePortIfIndex (1.3.6.1.2.1.17.1.4.1.2): bridge-port -> ifIndex.
+            Not optional: the FDB tables return bridge-port numbers, which are not
+            ifIndexes. Without this item a hit resolves only to a bridge-port
+            number and never reaches a real interface.
+        - uuid: 1bff17b74831444ca1ddfa47d877fffb
+          name: 'FDB: ifName port names (SNMP walk)'
+          type: SNMP_AGENT
+          snmp_oid: 'walk[1.3.6.1.2.1.31.1.1.1.1]'
+          key: nt.fdb.ifname
+          delay: '{$NT.FDB.INTERVAL}'
+          history: 1d
+          value_type: TEXT
+          description: |
+            ifName (1.3.6.1.2.1.31.1.1.1.1): ifIndex -> readable port name. The
+            finder maps the resolved ifIndex through this to show "Gi1/0/7" rather
+            than a bare index. Shared with the LLDP path so the port names match
+            character-for-character. Without it the finder shows the ifIndex number.
+    - uuid: 04c859a593e9429c89daac262c6ed022
+      template: 'NT ARP by SNMP'
+      name: 'NT ARP by SNMP'
+      description: |
+        Collects the ARP / neighbor tables of a router or L3 switch over SNMP for
+        the "Network Topology for Zabbix" frontend module, so the MAC/IP finder
+        also accepts an IP ADDRESS (IPv4 or IPv6): it resolves the IP to a MAC
+        through these tables, then runs the normal FDB lookup (see the NT FDB by
+        SNMP template) to reach the access port.
+
+        Link this to the device that holds the ARP/ND tables -- the gateway for
+        the hosts you want to search, not the access switches. As with FDB, the
+        module never does SNMP itself; it reads these walk[] item values, so it
+        works for a gateway behind a proxy. IPv6 link-local / SLAAC addresses need
+        no table at all -- the MAC is embedded (EUI-64) and the module extracts it
+        directly; nt.nd covers the privacy / DHCPv6 addresses that are not EUI-64.
+
+        What it collects:
+          ipNetToMediaPhysAddress     1.3.6.1.2.1.4.22.1.2    IPv4 -> MAC (ARP)
+          ipNetToPhysicalPhysAddress  1.3.6.1.2.1.4.35.1.4    IPv6 -> MAC (ND)
+
+        See docs/FDB-SETUP.md ("search by IP address"). Standards-based (IP-MIB
+        RFC 4293); no external collector needed.
+      groups:
+        - name: Templates/Network devices
+      macros:
+        - macro: '{$NT.ARP.INTERVAL}'
+          value: 5m
+          description: 'Polling interval of the ARP/ND walks. These tables also age, but a few minutes is plenty for resolving an IP on demand.'
+      items:
+        - uuid: 24dd5f4d76de43e4ae2ad1e327e2819e
+          name: 'ARP: IPv4 to MAC (SNMP walk)'
+          type: SNMP_AGENT
+          snmp_oid: 'walk[1.3.6.1.2.1.4.22.1.2]'
+          key: nt.arp
+          delay: '{$NT.ARP.INTERVAL}'
+          history: 1d
+          value_type: TEXT
+          description: |
+            ipNetToMediaPhysAddress (1.3.6.1.2.1.4.22.1.2): the IPv4 ARP table.
+            The IP is the last four index octets, the value is the MAC. The finder
+            resolves an IPv4 through all routers that report this and takes the
+            freshest hit, then runs the FDB lookup for the resulting MAC.
+        - uuid: b43b8eb5f65a4cb6b86718d0e3b6b109
+          name: 'ND: IPv6 to MAC (SNMP walk)'
+          type: SNMP_AGENT
+          snmp_oid: 'walk[1.3.6.1.2.1.4.35.1.4]'
+          key: nt.nd
+          delay: '{$NT.ARP.INTERVAL}'
+          history: 1d
+          value_type: TEXT
+          description: |
+            ipNetToPhysicalPhysAddress (1.3.6.1.2.1.4.35.1.4): the IPv6 neighbor
+            (ND) table, for IPv6 addresses whose MAC is not embedded (privacy /
+            DHCPv6). EUI-64 and link-local addresses need no table -- the module
+            reads the MAC straight out of the address.

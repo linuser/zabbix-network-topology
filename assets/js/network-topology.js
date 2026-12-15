@@ -89,6 +89,7 @@ import { allowedTabs, setActiveTabGetter, setMgmtRerenderCallback, ensureBaseToo
          setGraphToolbarVisible } from './modules/tabs.js';
 import { renderTable, cleanupTable } from './modules/render-table.js';
 import { renderManagement } from './modules/render-mgmt.js';
+import { renderSites } from './modules/render-sites.js';
 import { render, setSetupToolbarCallback } from './modules/render-tech.js';
 import { renderGeo, cleanupGeo } from './modules/render-geo.js';
 import { renderPlan, cleanupPlan } from './modules/render-plan.js';
@@ -101,7 +102,7 @@ import { notifyTopoChanges } from './modules/topo-notify.js';
 import { setupToolbar, setRenderCallback as setToolbarRenderCallback } from './modules/toolbar.js';
 import { applyColorScales } from './modules/traffic.js';
 import { setRenderCallback as setPresetsRenderCallback } from './modules/presets-ui.js';
-import { setHistoryRenderCallback, getHistorySeverities, isHistoryActive, setLiveRefreshHooks } from './modules/history-mode.js';
+import { setHistoryRenderCallback, getHistorySeverities, isHistoryActive, setLiveRefreshHooks, getHistoryTopoDiff, applyTopoDiffToEdges } from './modules/history-mode.js';
 
 // ── Tab-State ──────────────────────────────────────────────────────────────
 // Lebt im Hauptmodul, wird via Getter an tabs.js gereicht. Persistenz im
@@ -219,6 +220,21 @@ function applyHistoryOverrides(nodes) {
     }
 }
 
+// Topologie-Zeitreise: im History-Mode die seit T neuen/verschwundenen Kanten
+// auf die Kantenliste anwenden (Markierung + injizierte Geisterkanten), sonst
+// nur aufraeumen. Gegenstueck zu applyHistoryOverrides(nodes); die eigentliche
+// Zuordnung liegt pur in history-mode.applyTopoDiffToEdges (ci:frontend-getestet).
+function applyHistoryEdgeOverrides(edges, nodes, inject) {
+    if (!edges) return;
+    // Aufraeumen muss IMMER laufen (passt man null durch, entfernt
+    // applyTopoDiffToEdges die frueher injizierten Geisterkanten wieder).
+    // Injizieren nur fuer den Tech-Tab — er zeichnet als einziger Kanten. Sonst
+    // zaehlten Table/Sites/Insights/Mgmt die "weg seit T"-Kante als vorhanden
+    // und blaehten ihre KPI-/Kantenzahlen auf, solange der History-Mode laeuft.
+    const diff = (inject && isHistoryActive()) ? getHistoryTopoDiff() : null;
+    applyTopoDiffToEdges(edges, nodes, diff);
+}
+
 // ── Tab-Switch ─────────────────────────────────────────────────────────────
 function switchTab(tab, wrap, nodes, edges, dataUrl) {
     // Einen evtl. noch offenen Node-/Edge-Tooltip wegraeumen: das cytoscape-
@@ -257,7 +273,11 @@ function switchTab(tab, wrap, nodes, edges, dataUrl) {
     } catch (e) {}
     // History-Severities anwenden falls History-Mode aktiv
     applyHistoryOverrides(nodes);
+    // History-Topologie (neue/verschwundene Kanten seit T) ebenso — nur der
+    // Tech-Tab zeichnet Kanten, aber das Aufraeumen muss immer laufen.
+    applyHistoryEdgeOverrides(edges, nodes, tab === 'tech');
     if      (tab === 'mgmt')   renderManagement(wrap, nodes, edges);
+    else if (tab === 'sites')  renderSites(wrap, nodes, edges);
     else if (tab === 'tree')   renderTable(wrap, nodes, edges);
     else if (tab === 'geo')    renderGeo(wrap, nodes, edges, dataUrl);
     else if (tab === 'plan')   renderPlan(wrap, nodes, edges, dataUrl);

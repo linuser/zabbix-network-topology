@@ -29,6 +29,12 @@ for switches behind a proxy that the frontend cannot reach directly.
 
 ## The four items (per switch)
 
+> **Easiest:** link the ready-made template **`NT FDB by SNMP`**
+> (`templates/nt_fdb_snmp.yaml`) to your switches — it carries exactly the four
+> items below. The table is here for when you add them by hand or into a template
+> of your own. (Search-by-IP has its own template, `NT ARP by SNMP`, in the same
+> file — link it to the gateway, see below.)
+
 Add these to the switch host — directly, or in a template you link to your
 switches. All are **SNMP agent** items; the walk goes in the **SNMP OID** field
 (Zabbix 6.0+ `walk[...]`), the **key is fixed** (the module finds the items by

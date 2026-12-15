@@ -203,6 +203,14 @@ export function applyTrafficHeatmap(cy) {
         // legte die Heatmap ihren Inline-"idle"-Stil darueber (Inline schlaegt
         // Stylesheet): die fette Uplink-Linie wurde duenn-grau-gestrichelt.
         if (edge.data('_isInternetEdge') || edge.data('_isBundleEdge')) return;
+        // Getypte L3-/FDB-Kanten (kind fdb/ospf/bgp/ip) sind KEINE Kabel und
+        // tragen keine gemessene Auslastung — sie haben einen eigenen, bewussten
+        // Stylesheet-Stil (indigo FDB, teal OSPF, amber BGP, rose IP). Ohne
+        // diesen Ausschluss legte die Heatmap ihren Inline-"idle"-Grauton
+        // darueber (Inline schlaegt Stylesheet) und machte alle vier slate-grau
+        // — der Fund, der beim ersten echten IP/ARP-Paar live auffiel.
+        var _kind = edge.data('kind');
+        if (_kind === 'fdb' || _kind === 'ospf' || _kind === 'bgp' || _kind === 'ip') return;
         // Same for an ageing edge: nothing measured, and its dotted style is
         // the statement. It matters most inside a LAG, where a failed member
         // must stand out from the live ones next to it.

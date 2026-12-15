@@ -13,6 +13,7 @@
 import { SEV_COL } from './severity.js';
 import { NT_GROUP_VIEW_KEY, savePinned, saveNote } from './storage.js';
 import { makeNodeImage, clearImgCache } from './icons.js';
+import { recordBefore } from './layout-history.js';
 import { getPathStart, isPathActive, setPathStart,
          applyPathHighlight, clearPathState } from './path-highlight.js';
 import { showPathList } from './path-list.js';
@@ -24,6 +25,7 @@ import { isSimulated, isSimActive, simulatedCount,
          toggleSimulatedHost, clearSimulation } from './whatif.js';
 import { isFocusActive, getFocusId, getFocusHops,
          setFocus, clearFocus } from './focus-mode.js';
+import { showIncident, clearIncident, isIncidentActive } from './incident-mode.js';
 import { t } from './i18n.js';
 import { isDark, hostEditUrl, paintAdaptive } from './utils.js';
 import { fetchJson } from './http.js';
@@ -421,6 +423,8 @@ export function showCtx(cx, cy2, d) {
         const cy = window._ntCy; if (!cy) return;
         const node = cy.getElementById(hostId);
         if (!node.length) return;
+        // Vorzustand fuer Undo sichern, bevor der Pin kippt.
+        recordBefore(cy);
         const nowPinned = !node.data('pinned');
         node.data('pinned', nowPinned);
         clearImgCache();
@@ -441,6 +445,10 @@ export function showCtx(cx, cy2, d) {
         if (!node.length) return;
         const text = prompt(t('ctx.note_prompt', { host: d.label }), node.data('note') || '');
         if (text === null) return;
+        // Gleicher Text ist kein Edit: kein Undo-Schritt, kein Speichervorgang.
+        if (text === (node.data('note') || '')) return;
+        // Vorzustand fuer Undo sichern, bevor die Notiz sich aendert.
+        recordBefore(cy);
         const notes = saveNote(hostId, text);
         node.data('note', notes[hostId] || '');
         clearImgCache();
@@ -571,6 +579,27 @@ export function showCtx(cx, cy2, d) {
                 _createMaintenance(hostId, dur[0], dur[1], d.label);
             }));
         });
+    }
+
+    // ── Stoerungskarte (incident-mode.js) ────────────────────────────────────
+    //
+    // Nur fuer einen Offline-Host sinnvoll: der Einstieg ist ein betroffener
+    // oder ausgefallener Host. Ein Klick isoliert DIESE Stoerung — Ursache +
+    // betroffene Hosts + der noch lebende Uplink-Pfad bleiben scharf, alles
+    // Gesunde wird abgedunkelt. Ein online Host hat keine Stoerung zu zeigen.
+    if (d.unavailable && !d._isInternet) {
+        const incSep = document.createElement('div');
+        incSep.style.cssText = 'border-top:1px solid var(--nt-line-soft);margin-top:2px';
+        _ctx.appendChild(incSep);
+        _ctx.appendChild(_ctxRow(t('incident.ctx_row'), '#b91c1c', function() {
+            const cy = window._ntCy; if (!cy) return;
+            showIncident(cy, hostId);
+        }));
+    }
+    if (isIncidentActive()) {
+        _ctx.appendChild(_ctxRow(t('incident.ctx_end'), '#64748b', function() {
+            clearIncident(window._ntCy);
+        }));
     }
 
     _showCtxAt(cx, cy2);

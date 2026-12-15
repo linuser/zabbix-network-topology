@@ -12,8 +12,6 @@ Zabbix 7.0 LTS / 7.4 / 8.0 frontend module for interactive network topology visu
 **🇬🇧 [English](#-english) · 🇩🇪 [Deutsch](#-deutsch)**
 
 > Technical module id: `network_topology` — the installation directory **must** carry exactly this name. *Das Installationsverzeichnis muss genau so heißen.*
->
-> **Upgrading from 4.x:** the `_v6` suffix is gone in 5.0 — remove the old `network_topology_v6` directory and re-add the dashboard tiles once; see [CHANGELOG](CHANGELOG.md) and [INSTALL.md](docs/INSTALL.md). *Umstieg von 4.x: der `_v6`-Suffix ist entfallen, das alte Verzeichnis muss weg, die Kacheln sind einmalig neu einzufügen.*
 
 ---
 
@@ -24,10 +22,20 @@ Zabbix 7.0 LTS / 7.4 / 8.0 frontend module for interactive network topology visu
 
 ![Technical topology / technische Topologie](screenshots/visual.jpg)
 
+**Neighbourhood beyond LLDP/CDP** — where no cable is announced (a firewall, a router, a VPN tunnel), edges are inferred from the bridge FDB, OSPF, BGP and ARP; each is a separate, toggleable edge type, and a far end with no monitored host becomes a ghost.
+*Nachbarschaft jenseits LLDP/CDP — wo kein Kabel gemeldet wird (Firewall, Router, VPN-Tunnel), werden Kanten aus Bridge-FDB, OSPF, BGP und ARP abgeleitet; jede eine eigene, abschaltbare Kantenart, ein Fernende ohne überwachten Host wird ein Geist.*
+
+![Neighbourhood beyond LLDP/CDP / Nachbarschaft jenseits LLDP/CDP](screenshots/beyond-lldp.jpg)
+
 **What-if failure simulation** — right-click a host → "Simulate failure". The failed host greys out, every host that loses its path is marked red, and the banner counts them.
 *What-if-Ausfallsimulation — Rechtsklick auf einen Host: der ausgefallene wird ausgegraut, jeder Host ohne Pfad rot markiert, das Banner zählt sie.*
 
 ![What-if simulation / What-if-Simulation](screenshots/simulation.gif)
+
+**Redundancy traffic-light** — the SPOF overlay flags every chokepoint without a second path: articulation nodes and bridge edges whose loss would split the network off from its uplink. The key-figure row counts them.
+*Redundanz-Ampel — das SPOF-Overlay markiert jeden Engpass ohne zweiten Weg: Artikulationsknoten und Brückenkanten, deren Ausfall das Netz vom Uplink abtrennt. Die Kennzahlen-Zeile zählt sie.*
+
+![Redundancy traffic-light / Redundanz-Ampel](screenshots/redundancy.jpg)
 
 **Drawing a link by hand** — Tools → *Draw link*, then click two hosts. The map dims everything else so the two ends stay obvious. The edge is stored **server-side** right away: a Super admin draws for everyone, anyone else for themselves.
 *Verbindung von Hand ziehen — Tools → „Draw link", dann zwei Hosts anklicken. Die Karte dimmt alles andere, damit die beiden Enden sichtbar bleiben. Die Kante liegt sofort auf dem Server: ein Super-Admin zeichnet für alle, jeder andere für sich.*
@@ -136,6 +144,13 @@ Highlights: live graph with severity rings · **port-to-port weathermap** (measu
 - **Switch stacks show a "×N" badge** — a stacked switch (StackWise / StackWise-Virtual, Juniper Virtual Chassis, Aruba VSF, …) is one node on the map; the badge says how many physical units sit behind it, and the detail panel reads "4 members". A failed member turns the badge amber and the panel adds "1 down". It counts the chassis from the standard ENTITY-MIB and reads the optional ENTITY-STATE-MIB for the member state — a single switch, or a modular chassis with line cards, gets no badge; the master unit is vendor-specific and deliberately not shown. Opt-in via the `NT Switch Stack by SNMP` template ([STACK-SETUP.md](docs/STACK-SETUP.md))
 - **"Connected to" — which port a device hangs on** — the hosts table carries the far-end device and port, sorts and filters by them (`port:Gi1/0/8`) and exports as CSV: a patch list you can print and hold against the documentation. It survives the device going away, because edges age instead of vanishing — so for a dead access point it names the port it hung on last
 - **Configurable colour scales** — Super admins set the thresholds and colours for both link scales (absolute traffic with weathermap off, utilisation % with it on) under *View → Color scales*; changes preview live, are stored in the module config and apply to all users. The colour guide shows the scale of the active mode and marks a customised one
+- **Neighbourhood beyond LLDP/CDP** — where LLDP/CDP is silent (a firewall, a VPN tunnel, a site behind a router), edges are inferred from the bridge forwarding database (FDB), OSPF and BGP neighbours and the IP/ARP table — each a separate, toggleable edge type in the same graph, drawn fainter when only one side confirms it. A far end with no monitored host becomes a ghost. Opt-in per source: FDB/ARP via one template ([FDB-SETUP.md](docs/FDB-SETUP.md)), OSPF/BGP from the device's routing MIBs
+- **Incident map** — click a problem host and the map isolates the outage: the likely trigger, the hosts behind it and the uplink path stay lit, healthy branches dim. *Firewall down · 14 hosts behind it unreachable*
+- **Failure comparison (reverse what-if)** — which simulated single failure best explains what Zabbix observes? The expected blast radius of each candidate is ranked against the actually-affected hosts, with the counter-evidence and the next thing to measure. Forward too: pick a device and see what loses its path to the uplink
+- **Redundancy traffic-light** — articulation points and bridge edges are flagged — a node or cable whose loss would split part of the network off from its uplink. Green where a second path exists, red where it does not (single point of failure)
+- **Proxy perspective & blind-spot alarm** — colour each host by the proxy that measures it; when a proxy is down its hosts are a **blind spot** from the centre — *unreachable from the centre, perhaps healthy on site* — so a whole location lights up and points at WAN/VPN rather than the device. The count of blind hosts and sites can be pushed as a Zabbix metric with a ready HIGH trigger ([BLIND-SPOT-SETUP.md](docs/BLIND-SPOT-SETUP.md))
+- **Topology time travel** — opt-in snapshots of the edge set go to Zabbix history; the history slider then diffs the cabling at a chosen time against now, highlighting edges that were there and are gone, and ones that are new ([TOPO-HISTORY-SETUP.md](docs/TOPO-HISTORY-SETUP.md))
+- **Better Maps export** — export the topology to the Maps+ / Better Maps format for that plugin ([BETTERMAPS-FORMAT.md](docs/BETTERMAPS-FORMAT.md))
 
 **Key figures and unmonitored devices**
 
@@ -313,7 +328,7 @@ found had been in the module since the code was written.
 >
 > | Was | Nötig? | Braucht |
 > |---|---|---|
-> | **Hauptmodul** — die Topologie-Seite | **erforderlich**, das ist das Produkt | Zabbix 7.0 LTS oder 7.4 |
+> | **Hauptmodul** — die Topologie-Seite | **erforderlich**, das ist das Produkt | Zabbix 7.0 LTS, 7.4 oder 8.0 |
 > | **Zehn Dashboard-Widgets** — Kacheln für bestehende Dashboards | optionale Zugabe | Zabbix **7.0 LTS, 7.4 oder 8.0**, dazu das installierte *und* aktivierte Hauptmodul |
 >
 > Die Widgets nutzen die Daten-Action des Hauptmoduls und laden Cytoscape aus
@@ -361,6 +376,13 @@ Highlights: Live-Graph mit Severity-Ringen · **Port-zu-Port-Weathermap** (gemes
 - **Gestackte Switches zeigen ein „×N"-Badge** — ein Stack (StackWise / StackWise-Virtual, Juniper Virtual Chassis, Aruba VSF, …) ist auf der Karte ein Knoten; das Badge sagt, wie viele physische Einheiten dahinterstecken, das Detail-Panel schreibt „4 members". Ein ausgefallenes Member färbt das Badge bernsteinfarben, das Panel ergänzt „1 down". Gezählt werden die Chassis aus der Standard-ENTITY-MIB, der Member-Zustand kommt aus der optionalen ENTITY-STATE-MIB — ein einzelner Switch oder ein modulares Chassis mit Line-Cards bekommt keins; welche Einheit der Master ist, ist herstellerspezifisch und wird bewusst nicht gezeigt. Opt-in über das Template `NT Switch Stack by SNMP` ([STACK-SETUP.md](docs/STACK-SETUP.md))
 - **„Connected to" — an welchem Port ein Gerät hängt** — die Hosts-Tabelle trägt Gerät und Port der Gegenseite, sortiert und filtert danach (`port:Gi1/0/8`) und exportiert als CSV: eine Patchliste zum Ausdrucken und gegen die Dokumentation halten. Sie überlebt das Verschwinden des Geräts, weil Kanten altern statt zu verschwinden — bei einem toten Access Point steht dort der Port, an dem er zuletzt hing
 - **Konfigurierbare Farbskalen** — Super-Admins setzen Schwellen und Farben beider Kantenskalen (absoluter Traffic bei Weathermap aus, Auslastung in % bei an) unter *View → Farbskalen…*; Änderungen sind sofort als Vorschau sichtbar, liegen in der Modul-Config und gelten für alle. Der Farbcode zeigt die Skala des aktiven Modus und kennzeichnet eine angepasste
+- **Nachbarschaft jenseits LLDP/CDP** — wo LLDP/CDP schweigt (eine Firewall, ein VPN-Tunnel, ein Standort hinter einem Router), werden Kanten aus der Bridge-FDB, OSPF- und BGP-Nachbarn und der IP/ARP-Tabelle abgeleitet — jede eine eigene, abschaltbare Kantenart im selben Graphen, blasser gezeichnet, wenn nur eine Seite sie bestätigt. Ein Fernende ohne überwachten Host wird ein Geist. Opt-in je Quelle: FDB/ARP über ein Template ([FDB-SETUP.md](docs/FDB-SETUP.md)), OSPF/BGP aus den Routing-MIBs des Geräts
+- **Störungskarte** — Klick auf einen betroffenen Host, und die Karte isoliert die Störung: der vermutete Auslöser, die Hosts dahinter und der Uplink-Pfad bleiben hell, gesunde Zweige treten zurück. *Firewall ausgefallen · 14 Hosts dahinter unerreichbar*
+- **Ausfallvergleich (umgekehrtes What-if)** — welcher simulierte Einzelausfall erklärt das Beobachtete am besten? Der erwartete Wirkungsbereich jedes Kandidaten wird gegen die tatsächlich betroffenen Hosts gerankt, mit Gegenbeleg und dem nächsten Prüfpunkt. Auch vorwärts: ein Gerät wählen und sehen, was seinen Weg zum Uplink verliert
+- **Redundanz-Ampel** — Artikulationspunkte und Brückenkanten werden markiert — ein Knoten oder Kabel, dessen Ausfall einen Teil des Netzes vom Uplink abschneidet. Grün, wo ein zweiter Weg existiert, rot, wo nicht (Single Point of Failure)
+- **Proxy-Perspektive & Blind-Fleck-Alarm** — jeden Host nach dem messenden Proxy einfärben; fällt ein Proxy aus, sind seine Hosts aus Sicht der Zentrale ein **blinder Fleck** — *aus der Zentrale unerreichbar, vor Ort evtl. gesund* — ein ganzer Standort leuchtet auf und lenkt auf WAN/VPN statt auf das Gerät. Die Zahl blinder Hosts und Standorte lässt sich als Zabbix-Metrik mit fertigem HIGH-Trigger pushen ([BLIND-SPOT-SETUP.md](docs/BLIND-SPOT-SETUP.md))
+- **Topologie-Zeitreise** — opt-in Snapshots des Kantenstands gehen in die Zabbix-History; der History-Regler difft dann die Verkabelung zu einer gewählten Zeit gegen jetzt und hebt Kanten hervor, die damals da waren und fehlen, und neue ([TOPO-HISTORY-SETUP.md](docs/TOPO-HISTORY-SETUP.md))
+- **Better-Maps-Export** — die Topologie ins Maps+/Better-Maps-Format für dieses Plugin exportieren ([BETTERMAPS-FORMAT.md](docs/BETTERMAPS-FORMAT.md))
 
 **Kennzahlen und unüberwachte Geräte**
 

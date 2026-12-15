@@ -46,7 +46,13 @@ import { join, relative } from 'node:path';
 const ROOT = new URL('..', import.meta.url).pathname;
 
 // Verzeichnisse, die nie geprueft werden.
-const SKIP_DIRS = new Set(['node_modules', '.git', 'dist', 'tests', 'tools', '.github']);
+// .claude: Harness-Zustand, u.a. .claude/worktrees/ — eigenstaendige Git-
+// Checkouts ANDERER Branches. Ohne diesen Ausschluss lief der Scanner in einen
+// Schwester-Worktree und meldete dessen i18n/de.js (dort unter einem Pfad, den
+// die ERLAUBT-Liste nicht trifft) als 500 deutsche Strings „im Code" — ein
+// fremder Branch, der seinen eigenen Gate-Lauf hat. .claude gehoert nie zum
+// ausgelieferten Modul (CLAUDE.md ist ohnehin gitignored).
+const SKIP_DIRS = new Set(['node_modules', '.git', '.claude', 'dist', 'tests', 'tools', '.github']);
 
 // Dateien, in denen Deutsch HINGEHOERT — oder die uns nicht gehoeren.
 const ERLAUBT = [

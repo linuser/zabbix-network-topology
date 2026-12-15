@@ -122,6 +122,24 @@ function qualiChip(state) {
     return c;
 }
 
+// Merkt sich den offenen Knoten, damit ein Layer-Toggle (SPOF/Resilience) ein
+// BEREITS offenes Panel neu rendern kann. Ohne das zeigt das Panel die Badges
+// des alten Standes: Toggle an bei offenem Panel -> kein Resilience-/SPOF-Badge,
+// bis man schliesst und neu oeffnet. Zweimal mit Screenshot gemeldet.
+let _openDetail = null;   // { panel, id, cy } oder null
+
+/** Rendert das offene Detail-Panel mit frischen node.data() neu (z.B. nachdem
+ *  ein Toggle _resilTier/_spofIsolates an den Knoten geschrieben hat). No-op,
+ *  wenn kein Panel offen ist oder der Knoten verschwand. */
+export function refreshDetail() {
+    if (!_openDetail) return;
+    const o = _openDetail;
+    if (!o.panel || o.panel.style.display === 'none') return;
+    if (!o.cy || typeof o.cy.getElementById !== 'function') return;
+    const n = o.cy.getElementById(o.id);
+    if (n && n.length) showDetail(o.panel, n.data(), o.cy);
+}
+
 // Close the panel — and let the color guide return to its place. Every site
 // that hides the panel goes through here (close X, background click in
 // render-tech).
@@ -129,9 +147,14 @@ export function hideDetail(panel) {
     if (panel) panel.style.display = 'none';
     const root = document.getElementById('nt-root');
     if (root) root.classList.remove('nt-detail-open');
+    _openDetail = null;
 }
 
 export function showDetail(panel, d, cy) {
+    // Offenen Knoten merken (nur bei echter cy-Instanz mit id) — fuer refreshDetail.
+    if (cy && typeof cy.getElementById === 'function' && d && d.id != null) {
+        _openDetail = { panel: panel, id: d.id, cy: cy };
+    }
     const sc = statusColor(d);
     // GEISTER SIND KEINE HOSTS. Bis hierher wurden sie wie welche behandelt:
     // eine gruene Pille "Normal" fuer ein Geraet, das gar nicht ueberwacht
@@ -160,11 +183,18 @@ export function showDetail(panel, d, cy) {
         if (pg)       return ' via grp:' + pg;
         return '';
     })();
+    // Blinder Fleck (Proxy-Perspektive): ist die Mess-Richtung offline, sieht
+    // die Zentrale diesen Host nicht — lokal evtl. gesund. Rot kennzeichnen.
+    const vantageBlind = (d.proxy_online === false) || (d.proxy_group_online === false);
     const ifaceCell = function() {
         const s = el('span');
         s.appendChild(tx(d.iftype || '—'));
         if (proxyTxt) {
             s.appendChild(el('span', 'color:var(--nt-muted);font-size:11px', proxyTxt));
+        }
+        if (vantageBlind) {
+            s.appendChild(el('span', 'color:var(--nt-crit-text);font-size:11px;margin-left:6px',
+                ' · ' + t('pv.blind.detail')));
         }
         return s;
     };
@@ -275,6 +305,31 @@ export function showDetail(panel, d, cy) {
         badges.push(chip('background:rgba(8,145,178,0.15);color:var(--nt-text-2,#0e7490);',
             '⊘ ' + t('detail.badge.stpblock')));
     }
+    // SPOF: Articulation Point — Ausfall zerteilt das Netz, _spofIsolates Hosts
+    // verlieren ihren Pfad zum Rest. Nur gesetzt, wenn der SPOF-Toggle an ist.
+    // Orange (Warnung "kein Backup"), nicht rot (kein aktiver Fehler).
+    if (d._spofIsolates) {
+        badges.push(chip('background:rgba(234,88,12,0.14);color:#9a3412;',
+            '⚠ ' + t('detail.badge.spof', { n: d._spofIsolates })));
+    }
+    // Resilience-Ampel (Toggle "Resilience"): gruen/amber/rot je Tier, mit dem
+    // Grund. Stack als Zusatz (schuetzt gegen Member-, nicht Uplink-Ausfall).
+    if (d._resilTier) {
+        const w = d._resilWhy || {};
+        let rbg, rtxt;
+        if (d._resilTier === 'choke') {
+            rbg = 'background:rgba(220,38,38,0.14);color:var(--nt-crit-text);';
+            rtxt = '⚠ ' + t('detail.badge.resil.choke', { n: w.isolate || 0 });
+        } else if (d._resilTier === 'good') {
+            rbg = 'background:rgba(22,163,74,0.14);color:var(--nt-ok-text);';
+            rtxt = '● ' + t('detail.badge.resil.good');
+        } else {
+            rbg = 'background:rgba(217,119,6,0.14);color:var(--nt-warn-text);';
+            rtxt = '◐ ' + t('detail.badge.resil.single');
+        }
+        if ((w.stack || 0) >= 2) rtxt += ' · ' + t('detail.resil.stack', { n: w.stack });
+        badges.push(chip(rbg, rtxt));
+    }
     // Root-Bridge (STP, CIST/VLAN 1): dieser Switch IST die Wurzel -> Krone.
     // Lila wie der Karten-Marker. Sonst, wenn die Wurzel bekannt ist, ein
     // dezenter Hinweis, WO sie liegt (MAC + Pfadkosten im Tooltip).
@@ -352,6 +407,30 @@ export function showDetail(panel, d, cy) {
             (d._ghostSrc || []).join(', ').toUpperCase() || '—'));
         identitaet.push(idRow(t('detail.ghost.seen_by'),
             (d._ghostSeenBy || []).join(', ') || '—'));
+        // OSPF-Fernende (§71 Inkrement 3): ein L3-Nachbar ohne Host. Statt MAC/
+        // Hersteller sind die Router-ID und die OSPF-faehige IP das, was das
+        // Geraet selbst nennt — genau wie bei LLDP die Management-IP.
+        if (d._isOspfGhost) {
+            if (d._ghostRtrId) {
+                identitaet.push(idRow(t('detail.ghost.ospf_rtrid'), d._ghostRtrId));
+            }
+            if (d._ghostOspfIp) {
+                identitaet.push(idRow(t('detail.ghost.ospf_ip'), d._ghostOspfIp));
+            }
+        }
+        // BGP-Fernende (§71): das fremde AS ist die wichtigste Angabe, dann die
+        // BGP-Router-ID und die Peer-IP.
+        if (d._isBgpGhost) {
+            if (d._ghostAsn) {
+                identitaet.push(idRow(t('detail.ghost.bgp_asn'), 'AS' + d._ghostAsn));
+            }
+            if (d._ghostRtrId) {
+                identitaet.push(idRow(t('detail.ghost.bgp_rtrid'), d._ghostRtrId));
+            }
+            if (d._ghostBgpIp) {
+                identitaet.push(idRow(t('detail.ghost.bgp_ip'), d._ghostBgpIp));
+            }
+        }
         // Die Management-IP, die der Nachbar selbst ausstrahlt (lldpRemManAddr).
         // Bei einem Geist die handfesteste Angabe — damit laesst er sich
         // anpingen oder zum Host machen. Steht deshalb weit oben.
@@ -782,6 +861,79 @@ export function showDetail(panel, d, cy) {
                         el('span', 'color:var(--nt-text-2)', teile.join(' · ') || '—')));
                 });
         }
+    }
+
+    // Benachrichtigungen: wer wurde zu den OFFENEN Problemen dieses Hosts
+    // alarmiert -- und vor allem, ob eine Zustellung HAENGT. Die Betriebsfrage
+    // "der Switch ist rot, hat die Eskalation jemanden erreicht?" Opportunistisch
+    // nachgeladen (network.topology.alerts, ein Host, rechte-gated); ist kein
+    // Medium/keine Action konfiguriert, taucht der Host im Ergebnis nicht auf ->
+    // keine Zeile (wie Link-Uptime). Der Fetch haengt an einem lokalen Container
+    // (alWrap); wird waehrenddessen ein anderer Host gewaehlt, leert showDetail
+    // das Panel und das Ergebnis landet auf einem detachten Element -- ohne Schaden.
+    if (!istGeist && d.id) {
+        const alWrap = el('div');   // bleibt leer, wenn es nichts zu zeigen gibt
+        panel.appendChild(alWrap);
+        // Glyph je Medientyp (Signl4/App sind Webhooks). Farbe/Text kommen aus
+        // Status + i18n; das Glyph ist nur ein Emoji, keine CSS-Variable noetig.
+        const GLYPH = {
+            mail: '✉️', sms: '💬', webhook: '🔗',
+            script: '⚙️', bell: '🔔'
+        };
+        const stInfo = function(st) {
+            return st === 'sent'     ? { lbl: t('detail.alerts.sent'),     col: '#22c55e' }
+                 : st === 'failed'   ? { lbl: t('detail.alerts.failed'),   col: '#e53742' }
+                 : st === 'not_sent' ? { lbl: t('detail.alerts.not_sent'), col: 'var(--nt-muted)' }
+                 :                     { lbl: t('detail.alerts.new'),      col: '#f59e0b' };
+        };
+        fetchJson(zbxOrigin + 'zabbix.php?action=network.topology.alerts&hostids%5B%5D=' + hostId)
+            .then(function(data) {
+                if (!data || data.error || !data.hosts) return;
+                const info = data.hosts[d.id];
+                const rows = (info && info.rows) || [];
+                // Zeigen, wenn es Alarm-Zeilen gibt ODER ein High+-Problem ganz
+                // ohne Alarm (no_contact). Sonst nichts konfiguriert/gelaufen.
+                if (!info || (!rows.length && !info.no_contact)) return;
+                alWrap.appendChild(section(t('detail.sec.alerts')));
+                // Schaerfster Fall zuerst: ein ernstes Problem, bei dem NIEMAND
+                // benachrichtigt wurde (keine Action/kein Medium) — amber.
+                if (info.no_contact) {
+                    alWrap.appendChild(pille(
+                        'background:rgba(245,158,11,0.15);color:var(--nt-warn-text);margin-bottom:6px;',
+                        'background:#f59e0b;', t('detail.alerts.no_contact')));
+                }
+                // Dann: hat eine Zustellung versucht, aber niemand erreicht?
+                if (info.notify_failed) {
+                    alWrap.appendChild(pille(
+                        'background:rgba(229,55,66,0.13);color:#e53742;margin-bottom:6px;',
+                        'background:#e53742;', t('detail.alerts.notify_failed')));
+                }
+                rows.forEach(function(r) {
+                    const si = stInfo(r.status);
+                    // Medium: admin-vergebener Name, sonst generisch je Glyph.
+                    const medium = r.medium || t('detail.alerts.medium.' + (GLYPH[r.glyph] ? r.glyph : 'bell'));
+                    const line = el('div', 'font-size:11px;line-height:1.5;padding:1px 0;color:var(--nt-text-2)');
+                    line.appendChild(tx((GLYPH[r.glyph] || GLYPH.bell) + ' '));
+                    line.appendChild(el('b', '', medium));            // el() -> textContent (XSS-sicher)
+                    if (r.user) { line.appendChild(tx(' · ' + r.user)); }
+                    line.appendChild(tx(' · '));
+                    line.appendChild(el('span', 'color:' + si.col + ';font-weight:700', si.lbl));
+                    if (r.clock) {
+                        line.appendChild(el('span', 'color:var(--nt-muted)', ' · ' + fmtAgo(r.clock)));
+                    }
+                    alWrap.appendChild(line);
+                    // Fehlertext NUR bei Fehlschlag -- serverseitig bereits
+                    // gescrubbt (Mail/Nummern maskiert); textContent = XSS-sicher.
+                    if (r.status === 'failed' && r.error) {
+                        const er = el('div', 'font-size:10px;color:var(--nt-crit-text);'
+                            + 'margin:0 0 3px 16px;overflow:hidden;text-overflow:ellipsis;'
+                            + 'white-space:nowrap', r.error);
+                        er.setAttribute('title', r.error);
+                        alWrap.appendChild(er);
+                    }
+                });
+            })
+            .catch(function() { /* Beiwerk -- ein Fehler hier darf das Panel nicht stoeren */ });
     }
 
     if (peers.length) {

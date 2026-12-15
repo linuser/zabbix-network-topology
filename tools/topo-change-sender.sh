@@ -9,6 +9,8 @@
 #   nt.topo.changes.text   menschenlesbare Liste ("-" wenn nichts)
 #   nt.health.score        Topology-Health-Score, Durchschnitt (0-100)
 #   nt.health.score.min    Score der schlechtesten Hostgroup (0-100)
+#   nt.blind.hosts         Hosts hinter einem offline-Proxy (blinder Fleck)
+#   nt.blind.sites         Anzahl betroffener Proxys/Richtungen
 #
 # Trigger dazu liefern die Templates:
 #   templates/nt_topology_change_template.yaml  (changes > 0 → Event)
@@ -65,9 +67,13 @@ JAR=$(mktemp /tmp/nt_topo_jar.XXXXXX)
 # Exit weg.
 PWFILE=$(mktemp /tmp/nt_topo_pw.XXXXXX)
 RESPFILE=$(mktemp /tmp/nt_topo_resp.XXXXXX)
-chmod 600 "$PWFILE" "$RESPFILE"
+# Der Voll-Snapshot kann gross werden. Er geht deshalb NICHT ueber argv an
+# zabbix_sender (das waere wieder F07: "Argument list too long"), sondern als
+# fertige Eingabezeile in eine Datei, die zabbix_sender per -i liest.
+SNAPFILE=$(mktemp /tmp/nt_topo_snap.XXXXXX)
+chmod 600 "$PWFILE" "$RESPFILE" "$SNAPFILE"
 printf '%s' "$ZBX_PASS" > "$PWFILE"
-trap 'rm -f "$JAR" "$PWFILE" "$RESPFILE"' EXIT
+trap 'rm -f "$JAR" "$PWFILE" "$RESPFILE" "$SNAPFILE"' EXIT
 
 # 1. Frontend-Login (Session-Cookie in die Jar)
 curl -sf "${CURL_TLS[@]}" -c "$JAR" -o /dev/null \
@@ -76,8 +82,9 @@ curl -sf "${CURL_TLS[@]}" -c "$JAR" -o /dev/null \
     --data-urlencode "enter=Sign in" \
     "$ZBX_URL/index.php"
 
-# 2. Data-Action pollen (rollt die Topo-Baseline serverseitig weiter)
-QS="action=network.topology.data"
+# 2. Data-Action pollen (rollt die Topo-Baseline serverseitig weiter).
+#    snapshot=1 fordert zusaetzlich den kompakten Voll-Snapshot an (Historie).
+QS="action=network.topology.data&snapshot=1"
 IFS=',' read -ra GIDS <<< "$GROUPIDS"
 for g in "${GIDS[@]}"; do
     QS="$QS&groupids%5B%5D=$g"
@@ -89,8 +96,8 @@ curl -sf "${CURL_TLS[@]}" -b "$JAR" -H "X-Requested-With: XMLHttpRequest" \
 #    da). Ausgabe zeilenweise: count / text / health_avg / health_min —
 #    text enthaelt Leerzeichen, deshalb kein wortbasiertes read. Die Antwort
 #    kommt aus der Datei (argv traegt nur den kurzen Dateinamen, F07).
-OUT="$(python3 - "$RESPFILE" <<'PYEOF'
-import json, sys
+OUT="$(python3 - "$RESPFILE" "$SNAPFILE" <<'PYEOF'
+import json, sys, gzip, base64
 try:
     with open(sys.argv[1], encoding='utf-8') as _f:
         d = json.loads(_f.read())
@@ -105,16 +112,33 @@ parts += ['- %s <-> %s' % (x.get('a','?'), x.get('b','?')) for x in removed]
 text = '; '.join(parts).replace('\n', ' ') or '-'
 h = d.get('health') or {}
 avg = h.get('avg'); mn = h.get('min')
+kpi = d.get('kpi') or {}
+bh = kpi.get('blind_hosts'); bs = kpi.get('blind_sites')
 print(len(added) + len(removed))
 print(text)
 print('' if avg is None else avg)
 print('' if mn is None else mn)
+print('' if bh is None else bh)
+print('' if bs is None else bs)
+# Voll-Snapshot (nur wenn das Backend ihn liefert, Modul >= 5.6.40): gzip +
+# base64, mit Versionsmarke. Als fertige zabbix_sender-Eingabezeile in die
+# SNAPFILE schreiben — "-" als Host heisst "nimm den Host aus -s", so braucht
+# der Hostname mit Leerzeichen keine Quotierung im Dateiformat. Kein Snapshot ->
+# Datei bleibt leer, und der Push unten entfaellt.
+snap = d.get('topo_snapshot')
+if snap and len(sys.argv) > 2:
+    raw = json.dumps(snap, separators=(',', ':'), ensure_ascii=False).encode('utf-8')
+    enc = base64.b64encode(gzip.compress(raw, 6)).decode('ascii')
+    with open(sys.argv[2], 'w', encoding='utf-8') as _sf:
+        _sf.write('- nt.topo.snapshot ntsnap1:%s\n' % enc)
 PYEOF
 )"
-COUNT=$(sed -n 1p <<< "$OUT")
-TEXT=$( sed -n 2p <<< "$OUT")
-AVG=$(  sed -n 3p <<< "$OUT")
-MIN=$(  sed -n 4p <<< "$OUT")
+COUNT=$( sed -n 1p <<< "$OUT")
+TEXT=$(  sed -n 2p <<< "$OUT")
+AVG=$(   sed -n 3p <<< "$OUT")
+MIN=$(   sed -n 4p <<< "$OUT")
+BLINDH=$(sed -n 5p <<< "$OUT")
+BLINDS=$(sed -n 6p <<< "$OUT")
 
 # 4. per zabbix_sender an die Trapper-Items
 zabbix_sender -c "$SENDER_CONF" -s "$SENDER_HOST" -k nt.topo.changes      -o "$COUNT" >/dev/null
@@ -128,5 +152,28 @@ fi
 if [[ -n "$MIN" ]]; then
     zabbix_sender -c "$SENDER_CONF" -s "$SENDER_HOST" -k nt.health.score.min -o "$MIN" >/dev/null || true
 fi
+# Struktur-KPIs (Modul >= 5.6.41): blinde Flecken der Proxy-Perspektive —
+# Hosts hinter einem offline-Proxy (aus Sicht der Zentrale unerreichbar) und
+# die Anzahl betroffener Richtungen. Opt-in wie oben: fehlt das Trapper-Item,
+# darf der Fehler den Rest nicht mitreissen (|| true). So kann Zabbix selbst
+# triggern ("ein Standort ist blind"), ohne dass ein Mensch die Karte oeffnet.
+if [[ -n "$BLINDH" ]]; then
+    zabbix_sender -c "$SENDER_CONF" -s "$SENDER_HOST" -k nt.blind.hosts -o "$BLINDH" >/dev/null || true
+fi
+if [[ -n "$BLINDS" ]]; then
+    zabbix_sender -c "$SENDER_CONF" -s "$SENDER_HOST" -k nt.blind.sites -o "$BLINDS" >/dev/null || true
+fi
+# Voll-Snapshot fuer die Historie. Opt-in: fehlt das Trapper-Item
+# nt.topo.snapshot, scheitert zabbix_sender — das darf den Topo-Teil nicht mit
+# runterreissen (|| true). -i liest die Host-/Key-/Value-Zeile aus der Datei,
+# der grosse base64-Wert bleibt damit aus argv.
+SNAP_PUSHED="-"
+if [[ -s "$SNAPFILE" ]]; then
+    if zabbix_sender -c "$SENDER_CONF" -s "$SENDER_HOST" -i "$SNAPFILE" >/dev/null 2>&1; then
+        SNAP_PUSHED="ok"
+    else
+        SNAP_PUSHED="fail"
+    fi
+fi
 
-echo "topo-changes: $COUNT ($TEXT) · health: ${AVG:--}/${MIN:--}"
+echo "topo-changes: $COUNT ($TEXT) · health: ${AVG:--}/${MIN:--} · blind: ${BLINDH:--}h/${BLINDS:--}s · snapshot: $SNAP_PUSHED"

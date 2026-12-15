@@ -16,6 +16,7 @@
 import { esc, fmt } from './utils.js';
 import { buildGraphml } from './graphml.js';
 import { buildNetboxCsv, netboxBericht } from './netbox.js';
+import { buildBetterMap } from './bettermap-export.js';
 
 // Ein einziger Document-Close-Handler (schliesst das Dropdown bei Aussenklick).
 // Modul-Level, damit setupExportMenu ihn vor dem Neu-Anlegen entfernen kann —
@@ -647,6 +648,21 @@ export function setupExportMenu(bar, isFirstRun) {
             'netbox-cables-' + new Date().toISOString().slice(0, 10) + '.csv',
             'text/csv');
         toast(netboxBericht(r), 'info', 10000);
+    });
+
+    // Better Maps (Maps+) — die entdeckte Karte als Momentaufnahme in das
+    // Importformat des manuellen Editors von julien-penassou/zabbix-bettermap.
+    // Anders als GraphML/NetBox ist das Ziel ein ANDERES Zabbix-Modul auf
+    // derselben Instanz: auto-entdecken, dann dort von Hand nachordnen. Nimmt
+    // die Knoten mit Positionen UND den LLDP-Kanten mit (bettermap-export.js).
+    mItem('&#128506;', t('export.menu.bettermap'), function() {
+        if (!window._ntCy) { toast(t('export.no_map'), 'warn', 6000); return; }
+        const json = buildBetterMap(window._ntCy);
+        if (!json) { toast(t('export.no_map'), 'warn', 6000); return; }
+        downloadBlob(json,
+            'bettermap-' + new Date().toISOString().slice(0, 10) + '.json',
+            'application/json');
+        toast(t('export.bettermap.ok'), 'info', 9000);
     });
 
     expBtn.addEventListener('click', function(e) {

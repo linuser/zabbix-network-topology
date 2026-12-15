@@ -23,6 +23,7 @@
 
 import { t } from './i18n.js';
 import { loadLinks } from './storage.js';
+import { edgeEnds } from './utils.js';
 
 const MIN_HOPS = 1;
 const MAX_HOPS = 6;
@@ -95,8 +96,7 @@ export function filterToFocus(nodes, edges) {
         (adj[b] = adj[b] || []).push(a);
     }
     (edges || []).forEach(function(e) {
-        const s = String(e.source || e.from || '');
-        const tg = String(e.target || e.to || '');
+        const ends = edgeEnds(e), s = ends[0], tg = ends[1];
         if (!s || !tg || s === tg || !known[s] || !known[tg]) return;
         link(s, tg);
     });
@@ -123,8 +123,7 @@ export function filterToFocus(nodes, edges) {
 
     const fNodes = nodes.filter(function(n) { return depth[String(n.id)] !== undefined; });
     const fEdges = (edges || []).filter(function(e) {
-        const s = String(e.source || e.from || '');
-        const tg = String(e.target || e.to || '');
+        const ends = edgeEnds(e), s = ends[0], tg = ends[1];
         return depth[s] !== undefined && depth[tg] !== undefined;
     });
 

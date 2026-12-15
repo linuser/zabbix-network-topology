@@ -8,7 +8,7 @@
 import { esc, fmt } from './utils.js';
 import { t } from './i18n.js';
 import { SEV_COL, SEV_LBL, grpColor } from './severity.js';
-import { NT_LEGEND_COLLAPSED_KEY } from './storage.js';
+import { NT_LEGEND_COLLAPSED_KEY, loadSpof, loadResilience } from './storage.js';
 import { TRAFFIC_TIERS, UTIL_TIERS, IDLE_TIER, isWeathermapMode, isLinkQualityMode, hasCustomScales } from './traffic.js';
 import { LINK_QUALITY_BANDS } from './link-quality.js';
 
@@ -181,6 +181,32 @@ export function setupBottomLegend(wrap, dark) {
     r2 += chip('<span style="display:inline-block;width:16px;height:7px;border-radius:3px;'
         + 'margin-right:5px;vertical-align:middle;background:rgba(245,158,11,0.55)"></span>'
         + esc(t('legend.guide.link_degraded')));
+    // FDB-abgeleitete Kante (indigo gestrichelt): Switch-zu-Switch aus der
+    // Forwarding-Database, nur mit aktivem Toggle sichtbar. Steht in der
+    // Legende, weil die Karte sonst eine gestrichelte Linie zeigt, die hier
+    // nicht erklaert ist (dieselbe Luecke wie bei stale/bundle oben).
+    r2 += chip(line('#6366f1', true, 2) + esc(t('legend.guide.link_fdb')));
+
+    // SPOF-/Redundanz-Analyse (nur wenn der Toggle an ist — sonst liegt der
+    // orange Halo auf keiner Karte und die Legende erklaerte etwas Unsichtbares).
+    // Ein Halo-Swatch (gefuellter oranger Kreis), kein Linien-Swatch.
+    if (loadSpof()) {
+        const halo = '<span style="display:inline-block;width:12px;height:12px;border-radius:50%;'
+            + 'background:rgba(234,88,12,0.4);vertical-align:middle;margin-right:5px"></span>';
+        r2 += chip(halo + esc(t('legend.guide.spof_node')));
+        r2 += chip(halo + esc(t('legend.guide.spof_link')));
+    }
+
+    // Resilience-Ampel (nur bei aktivem Toggle) — drei Halo-Swatches.
+    if (loadResilience()) {
+        const sw = function(c) {
+            return '<span style="display:inline-block;width:12px;height:12px;border-radius:50%;'
+                + 'background:' + c + ';vertical-align:middle;margin-right:5px"></span>';
+        };
+        r2 += chip(sw('rgba(22,163,74,0.5)')  + esc(t('legend.guide.resil_good')));
+        r2 += chip(sw('rgba(217,119,6,0.55)') + esc(t('legend.guide.resil_single')));
+        r2 += chip(sw('rgba(220,38,38,0.6)')  + esc(t('legend.guide.resil_choke')));
+    }
 
     // Edge color by traffic — the scale of the ACTIVE mode, with the same
     // tiers and colors as traffic.js. This used to show only the weathermap

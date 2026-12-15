@@ -8,7 +8,7 @@
     "author": "PlaNet Fox | Alexander Fox",
     "description": "Dashboard widget: one host and the devices directly wired to it — neighbour, local port, link speed and utilisation, traffic and status, one row per cable. Answers 'show me this switch and what hangs off it' next to the host. Reads the same data as the map (network.topology.data, host+1-hop scope). Requires the main module (network_topology).",
     "actions": {
-        "widget.network.topology.neighbours.view": {
+        "widget.network_topology_neighbours_widget.view": {
             "class": "WidgetView"
         }
     },

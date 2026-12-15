@@ -9,10 +9,6 @@
 # Aufgefallen an PR #5, einem sauberen Beitrag von aussen, der einen Tag lang
 # ohne jedes Signal dastand.
 #
-# Bewusst NICHT hier: clean-install-smoke. Der Job faehrt zwei Container hoch,
-# dauert Minuten und ist auch auf GitLab manuell — ein Gate, das jede Pipeline
-# rot faerbt, schaut sich nach zwei Wochen niemand mehr an.
-#
 # Wer hier oder in .gitlab-ci.yml ein Gate ergaenzt, ergaenzt es in BEIDEN
 # Dateien. 'npm run ci:pipeline' prueft das und faellt sonst — zwei Listen sind
 # zwei Stellen, die auseinanderlaufen.
@@ -80,8 +76,6 @@ jobs:
         run: node tools/check-parity.mjs
       - name: templates
         run: node tools/check-templates.mjs && node tools/check-template-logic.mjs
-      - name: snmprec
-        run: node tools/check-snmprec.mjs
       - name: frontend
         run: node tools/check-frontend.mjs
       - name: package
@@ -125,4 +119,4 @@ jobs:
       - name: shellcheck
         run: |
           command -v shellcheck >/dev/null || { echo "shellcheck fehlt auf dem Runner"; exit 1; }
-          shellcheck nt-install.sh nt-uninstall.sh deploy.sh tools/*.sh tools/clean-install-test/*.sh
+          shellcheck nt-install.sh nt-uninstall.sh deploy.sh tools/*.sh

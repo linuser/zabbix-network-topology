@@ -249,6 +249,17 @@ class WidgetNetworkTopology extends CWidget {
             if (!this._groupids.length && this._fields && this._fields.groupids) {
                 this._groupids = this._fields.groupids;
             }
+            // Opt 1 — persistentes Layout: das auf der Hauptseite gespeicherte,
+            // serverseitige Layout (von WidgetView, data-positions) als Startpunkt
+            // in den _posCache seeden. Danach greift die vorhandene Mechanik
+            // (_allCached() -> 'preset'), sodass die Anordnung nicht nur ueber
+            // Auto-Refresh, sondern auch ueber F5/neue Sitzung haelt — der Cache
+            // allein lebt nur im Arbeitsspeicher der Widget-Instanz. onStart laeuft
+            // je Instanz einmal; ein voller Reload baut die View (mit frischen
+            // data-positions) neu und seedet darum erneut.
+            try {
+                this._seedPosCache(JSON.parse(root.dataset.positions || '{}'));
+            } catch (e) {}
         } else {
             this._tab         = this._fields.view_mode === 1 ? 'mgmt' : 'tech';
             this._showLldp    = this._fields.show_lldp !== false && this._fields.show_lldp !== 0;
@@ -419,6 +430,18 @@ class WidgetNetworkTopology extends CWidget {
     }
 
     _render() {
+        // Nahm onStart den else-Zweig (Canvas existierte dort noch nicht,
+        // Zabbix-7.4-Timing), wurde data-positions nie geseedet. Spaetestens
+        // hier existiert der Canvas; einmal je Instanz nachholen. _seedPosCache
+        // merged nur fehlende IDs, der Normalpfad (onStart hat bereits geseedet)
+        // bleibt unberuehrt, in dieser Sitzung verschobene Knoten ebenso.
+        if (!this._seededFromDom) {
+            this._seededFromDom = true;
+            var canvas = this._getCanvas();
+            if (canvas && canvas.dataset.positions) {
+                try { this._seedPosCache(JSON.parse(canvas.dataset.positions)); } catch (e) {}
+            }
+        }
         this._applyTheme();
         // Optional Offline-Hosts ausblenden (per Widget-Setting).
         var visible = this._hideOffline
@@ -901,6 +924,27 @@ class WidgetNetworkTopology extends CWidget {
             ? { name: 'cola', animate: false, padding: 16, nodeSpacing: 10,
                 edgeLength: 100, handleDisconnected: true }
             : { name: 'cose', animate: false, padding: 16, nodeRepulsion: 5000 };
+    }
+
+    // Serverseitig gespeicherte Startpositionen (Hauptseiten-Layout, von
+    // WidgetView) in den _posCache uebernehmen. Gemerged, nicht ersetzt: ein in
+    // dieser Sitzung schon per Hand verschobener Knoten (bereits im Cache) bleibt,
+    // wie er ist. Nur saubere {x,y}-Zahlenpaare werden uebernommen; alles andere
+    // ignoriert. IDs sind hostids (plus ggf. Ghost-Slugs) — exakt die, unter
+    // denen die Hauptseite ihre Positionen fuehrt; internet_*-IDs sind beim
+    // Speichern schon serverseitig entfernt, tauchen hier also nicht auf.
+    _seedPosCache(saved) {
+        if (!saved || typeof saved !== 'object') { return; }
+        var cache = this._posCache || {};
+        var got = 0;
+        Object.keys(saved).forEach(function (id) {
+            var p = saved[id];
+            if (p && typeof p.x === 'number' && typeof p.y === 'number') {
+                var key = String(id);
+                if (!cache[key]) { cache[key] = { x: p.x, y: p.y }; got++; }
+            }
+        });
+        if (got) { this._posCache = cache; }
     }
 
     // Trifft der Positions-Cache JEDEN aktuell sichtbaren Knoten? Nur dann darf

@@ -8,7 +8,7 @@
     "author": "PlaNet Fox | Alexander Fox",
     "description": "Dashboard widget: the key figures of the topology — hosts, severity split, edges by origin and neighbours seen via LLDP but not monitored. Requires the main module (network_topology) — uses its network.topology.data action.",
     "actions": {
-        "widget.network.topology.kpi.view": {
+        "widget.network_topology_kpi_widget.view": {
             "class": "WidgetView"
         }
     },

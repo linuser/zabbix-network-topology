@@ -303,7 +303,12 @@ final class HostMetadata {
         // Authentifizierungsprotokoll.
         $rx = [
             'firewall' => '/\budm|\busg|\buxg/',
-            'switch'   => '/\busw/',
+            // '\bcrs\d'/'\bcss\d' = MikroTik-Switches (CRS1xx-5xx laufen RouterOS,
+            // CSS1xx-6xx SwOS). Modellprefix + Ziffer wie 'usw': der Template-Name
+            // taugt nicht — 'MikroTik by SNMP' ist geraeteklassen-neutral (siehe
+            // device06 im Test), und SwOS-Switches tragen nur 'Network Generic
+            // Device by SNMP'. MikroTik-ROUTER (CCR/hEX/RB) bleiben bewusst aussen vor.
+            'switch'   => '/\busw|\bcrs\d|\bcss\d/',
             'wireless' => '/\buap|\bu6|\bu7|\beap\d|\bunifi ap\b/',
             // Vorn eine Wortgrenze, hinten kein Buchstabe: "ups01", "ups-rack",
             // "usv keller" ja — "backups", "upstream", "busverbindung" nein.

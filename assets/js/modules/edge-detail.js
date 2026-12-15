@@ -269,6 +269,14 @@ export function showEdgeDetail(panel, ed, asMember) {
         // die gezeichnete Kante im Panel ohne Herkunfts-Pille und faellt auf das
         // "—" unten. Eigene Farbe (UniFi-Blau), damit sie sich von LLDP/CDP abhebt.
         if (quellen.indexOf('unifi') >= 0) srcRow.appendChild(pill('UniFi', '#3b82f6', t('edge.src.unifi.tip')));
+        // FDB-abgeleitete Kante: keine LLDP/CDP-Meldung, sondern beidseitig aus
+        // der Forwarding-Database geschlossen. Eigene Farbe (indigo, wie der
+        // gestrichelte Kantenstil), damit klar ist: geschaetzt, nicht gemessen.
+        if (quellen.indexOf('fdb') >= 0) {
+            var _fdbOne = d.confidence === 'fdb-one-sided';
+            srcRow.appendChild(pill(_fdbOne ? 'FDB?' : 'FDB', '#6366f1',
+                t(_fdbOne ? 'edge.src.fdb.oneside.tip' : 'edge.src.fdb.tip')));
+        }
     }
     if (!srcRow.childNodes.length) srcRow.appendChild(el('span', 'color:var(--nt-muted,#94a3b8)', '—'));
 
@@ -322,6 +330,16 @@ export function showEdgeDetail(panel, ed, asMember) {
     // Ring-/Loop-Status der Kante (Toggle "◯ Rings"): auf Kantenebene, nicht
     // pro Port — ein Zyklus betrifft die ganze Verbindung.
     ringRow(panel, d._ringStatus);
+
+    // SPOF: diese Kante ist eine Bruecke (kein Alternativpfad). _spofIsolates =
+    // wie viele Hosts bei Ausfall abgeschnitten wuerden. Nur gesetzt, wenn der
+    // SPOF-Toggle an ist und applySpof die Kante markiert hat.
+    if (d._spofIsolates) {
+        panel.appendChild(el('div',
+            'font-size:10px;color:#9a3412;background:rgba(234,88,12,0.10);border-radius:5px;'
+            + 'padding:5px 7px;margin-top:5px;line-height:1.45',
+            t('edge.spof', { n: d._spofIsolates })));
+    }
 
     // Wurde der gemeldete Nachbar-Port auf ein echtes Interface aufgeloest?
     // Nur der normalisierte Fall wird benannt — er beruht auf einer Annahme

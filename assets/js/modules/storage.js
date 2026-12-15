@@ -65,6 +65,50 @@ export function saveRings(on) {
     try { localStorage.setItem(NT_RINGS_KEY, on ? '1' : '0'); } catch (e) {}
 }
 
+// SPOF-/Redundanz-Analyse: an/aus. Default aus — die Articulation-Points- und
+// Bruecken-Hervorhebung soll man bewusst einschalten (sie ist eine Analyse-Sicht,
+// kein Dauer-Overlay). Komplement zu den Ringen.
+export const NT_SPOF_KEY = 'nt_' + PFX + 'spof';
+export function loadSpof() {
+    try { return localStorage.getItem(NT_SPOF_KEY) === '1'; } catch (e) { return false; }
+}
+export function saveSpof(on) {
+    try { localStorage.setItem(NT_SPOF_KEY, on ? '1' : '0'); } catch (e) {}
+}
+
+// Node-Resilience-Tier: an/aus. Default aus — eine Analyse-Sicht, bewusst
+// einzuschalten (wie SPOF/Ringe). Fasst SPOF + Ring + Uplink + Stack je Knoten
+// zu einer Ampel zusammen.
+export const NT_RESIL_KEY = 'nt_' + PFX + 'resil';
+export function loadResilience() {
+    try { return localStorage.getItem(NT_RESIL_KEY) === '1'; } catch (e) { return false; }
+}
+export function saveResilience(on) {
+    try { localStorage.setItem(NT_RESIL_KEY, on ? '1' : '0'); } catch (e) {}
+}
+
+// Ausfallvergleich (failure-compare.js): an/aus. Default aus — eine Analyse-
+// Sicht, bewusst einzuschalten (wie SPOF/Resilience). Rechnet aus dem beobachteten
+// Ausfallbild rueckwaerts die beste Einzel-Ausfall-Erklaerung.
+export const NT_FC_KEY = 'nt_' + PFX + 'fc';
+export function loadFailureCompare() {
+    try { return localStorage.getItem(NT_FC_KEY) === '1'; } catch (e) { return false; }
+}
+export function saveFailureCompare(on) {
+    try { localStorage.setItem(NT_FC_KEY, on ? '1' : '0'); } catch (e) {}
+}
+
+// Proxy-Perspektive (proxy-view.js): an/aus. Default aus — Analyse-Sicht wie
+// SPOF/Resilience. Faerbt Hosts nach Mess-Richtung und markiert blinde Flecken
+// (Hosts hinter einem offline-Proxy).
+export const NT_PV_KEY = 'nt_' + PFX + 'pv';
+export function loadProxyView() {
+    try { return localStorage.getItem(NT_PV_KEY) === '1'; } catch (e) { return false; }
+}
+export function saveProxyView(on) {
+    try { localStorage.setItem(NT_PV_KEY, on ? '1' : '0'); } catch (e) {}
+}
+
 // Soll/Ist-Overlay (nt:expect): erwartete Verkabelung gegen gemessene halten.
 // Default aus — das Feature greift nur, wenn jemand nt:expect-Tags gesetzt hat.
 export const NT_EXPECTED_KEY = 'nt_' + PFX + 'expected';
@@ -73,6 +117,46 @@ export function loadExpected() {
 }
 export function saveExpected(on) {
     try { localStorage.setItem(NT_EXPECTED_KEY, on ? '1' : '0'); } catch (e) {}
+}
+
+// FDB-abgeleitete Nachbarschaft: Switch-zu-Switch-Kanten aus der Forwarding-
+// Database, wo LLDP/CDP schweigt. Default aus — es sind GESCHAETZTE Kanten
+// (gestrichelt), die man bewusst einblendet; aus = sie sind gar nicht erst im
+// Graphen, also sehen Pfadsuche/Root-Cause/What-if sie nicht.
+export const NT_FDB_KEY = 'nt_' + PFX + 'fdb';
+export function loadFdb() {
+    try { return localStorage.getItem(NT_FDB_KEY) === '1'; } catch (e) { return false; }
+}
+export function saveFdb(on) {
+    try { localStorage.setItem(NT_FDB_KEY, on ? '1' : '0'); } catch (e) {}
+}
+
+// OSPF-abgeleitete L3-Kanten (src:['ospf']). Wie FDB: aus = gar nicht im
+// Graphen, an = eingeblendet. Eigener Toggle, da anderes Protokoll/Risiko.
+export const NT_OSPF_KEY = 'nt_' + PFX + 'ospf';
+export function loadOspf() {
+    try { return localStorage.getItem(NT_OSPF_KEY) === '1'; } catch (e) { return false; }
+}
+export function saveOspf(on) {
+    try { localStorage.setItem(NT_OSPF_KEY, on ? '1' : '0'); } catch (e) {}
+}
+
+// BGP-abgeleitete L3-Kanten (src:['bgp']). Zwilling von OSPF: eigener Toggle,
+// aus = gar nicht im Graphen.
+export const NT_BGP_KEY = 'nt_' + PFX + 'bgp';
+export function loadBgp() {
+    try { return localStorage.getItem(NT_BGP_KEY) === '1'; } catch (e) { return false; }
+}
+export function saveBgp(on) {
+    try { localStorage.setItem(NT_BGP_KEY, on ? '1' : '0'); } catch (e) {}
+}
+
+export const NT_IP_KEY = 'nt_' + PFX + 'ip';
+export function loadIp() {
+    try { return localStorage.getItem(NT_IP_KEY) === '1'; } catch (e) { return false; }
+}
+export function saveIp(on) {
+    try { localStorage.setItem(NT_IP_KEY, on ? '1' : '0'); } catch (e) {}
 }
 
 // VLAN-Filter: die gewaehlte VLAN-ID als String, '' = alle (kein Filter).

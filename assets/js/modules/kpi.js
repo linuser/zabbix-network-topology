@@ -32,8 +32,10 @@
 
 import { t } from './i18n.js';
 import { injectGhostNodes } from './build-elements.js';
-import { loadGhostMode, loadRings } from './storage.js';
+import { loadGhostMode, loadRings, loadSpof, loadResilience } from './storage.js';
 import { analyseRings } from './rings.js';
+import { analyseSpof } from './spof.js';
+import { analyseResilience } from './resilience.js';
 import { setSevLevels, activeSevLevels, setSlaOnly, activeSlaOnly } from './sev-filter.js';
 import { businessplanGlyph } from './icons.js';
 
@@ -60,6 +62,7 @@ const COL = {
     ring:    { light: '#0891b2', dark: '#22d3ee' },
     loop:    { light: '#dc2626', dark: '#f87171' },
     churn:   { light: '#d97706', dark: '#f59e0b' },
+    spof:    { light: '#ea580c', dark: '#fb923c' },
     // SLA: bewusst eine EIGENE Achse, keine Severity-Farbe (gruen/amber/rot) und
     // nicht das Violett der Kanten-Pille (col.link) — sonst staenden zwei
     // violette Chips nebeneinander. Magenta liest sich als eigene Dimension
@@ -430,6 +433,27 @@ export function updateKpi(nodes, cy) {
                 row.appendChild(chip(r.loopRisk, t('kpi.loop'), col('loop'), t('kpi.loop.sub')));
             }
         }
+    }
+
+    // SPOF: Articulation Points (Knoten) und Bruecken (Links ohne Backup). Nur
+    // wenn der Toggle an ist — eine Zahl ohne die zugehoerige Hervorhebung auf
+    // der Karte waere irrefuehrend. Eine 0 ist hier Aussage ("alles redundant"),
+    // aber nur sichtbar, wenn man die Analyse bewusst eingeschaltet hat.
+    if (loadSpof() && fcy) {
+        const sp = analyseSpof(fcy.edges().map(function (e) { return e.data(); }));
+        row.appendChild(chip(sp.spofNodes, t('kpi.spof'), col('spof'), t('kpi.spof.sub')));
+        row.appendChild(chip(sp.spofEdges, t('kpi.spoflink'), col('spof'), t('kpi.spoflink.sub')));
+    }
+
+    // Resilience-Ampel: die FRAGILEN zuerst (das Handlungssignal) — Engpaesse
+    // (rot) und einfach angebundene (amber). Die 'good'-Zahl bleibt im Tooltip
+    // der Ampel-Legende; zwei Null-Chips „alles gut" waeren Rauschen.
+    if (loadResilience() && fcy) {
+        const rs = analyseResilience(
+            fcy.edges().map(function (e) { return e.data(); }),
+            fcy.nodes().map(function (n) { return n.data(); }));
+        row.appendChild(chip(rs.counts.choke, t('kpi.resil.choke'), col('crit'), t('kpi.resil.choke.sub')));
+        row.appendChild(chip(rs.counts.single, t('kpi.resil.single'), col('warn'), t('kpi.resil.single.sub')));
     }
 
     // STP-Instabilitaet: Hosts, deren Spanning-Tree staendig neu konvergiert

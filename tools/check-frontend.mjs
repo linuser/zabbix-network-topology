@@ -281,6 +281,149 @@ if (filter) {
     pruefe('gemeldet wird, wie viele wegfielen',    filter.gefiltert,   2);
 }
 
+console.log('\n  OSPF-Fernenden (§71 Inkrement 3): L3-Peer ohne Host als Geist\n');
+const ospfg = szenario('ospf-ghosts', { lang: 'en_US' }, `
+    const { injectOspfGhosts, buildEdgeElements } = await import(${JSON.stringify(MODULE('build-elements.js'))});
+    const knoten = [{ id: '100', label: 'core-rtr-a' }, { id: '200', label: 'core-rtr-b' }];
+    const far = [
+        { reporter: '100', rtr_id: '10.255.0.9', ip: '203.0.113.9' },  // ferner Peer, von 100 gesehen
+        { reporter: '200', rtr_id: '10.255.0.9', ip: '203.0.113.9' },  // DERSELBE, von 200 — ein Geist, zwei Kanten
+        { reporter: '999', rtr_id: '10.255.0.7', ip: '' },             // Melder nicht auf der Karte -> raus
+        { reporter: '100', rtr_id: '', ip: '' }                        // ohne Identitaet -> raus
+    ];
+    const r = injectOspfGhosts(knoten, [], far);
+    const ghostNode = r.nodes.filter(function(n){ return n._isOspfGhost; });
+    // Kanten-Elemente bauen: der Fernende muss teal (kind ospf) UND Geist sein.
+    const edgeEls = buildEdgeElements(r.edges, r.nodes);
+    const anOspfGhostEdge = edgeEls.filter(function(el){
+        return el.data._isGhostEdge && el.data.kind === 'ospf' && el.data._isOspfEdge;
+    });
+    console.log(JSON.stringify({
+        ghostNodes:  ghostNode.length,
+        ghostLabel:  (ghostNode[0] || {}).label || '',
+        ghostRtrId:  (ghostNode[0] || {})._ghostRtrId || '',
+        ghostSrc:    ((ghostNode[0] || {})._ghostSrc || []).join(','),
+        severity:    (ghostNode[0] || {}).severity,
+        ghostEdges:  r.edges.length,
+        ospfGhostEdges: anOspfGhostEdge.length,
+        edgeHasTraffic: edgeEls.some(function(el){ return el.data.trafficIn > 0 || el.data.trafficOut > 0; })
+    }));
+`);
+if (ospfg) {
+    pruefe('ein Geist (derselbe Peer dedupt)',       ospfg.ghostNodes,   1);
+    pruefe('Label = Router-ID',                      ospfg.ghostLabel,   '10.255.0.9');
+    pruefe('Router-ID durchgereicht',                ospfg.ghostRtrId,   '10.255.0.9');
+    pruefe('Herkunft OSPF',                          ospfg.ghostSrc,     'ospf');
+    pruefe('severity 0 (nichts bekannt)',            ospfg.severity,     0);
+    pruefe('zwei Kanten (je Melder eine)',           ospfg.ghostEdges,   2);
+    pruefe('beide Kanten sind OSPF-Geister-Kanten',  ospfg.ospfGhostEdges, 2);
+    pruefe('Geister-Kante traegt keinen Traffic',    ospfg.edgeHasTraffic, false);
+}
+
+console.log('\n  OSPF unnumbered (0.0.0.0): addresslose Fernenden fallen NICHT zu EINEM Geist zusammen\n');
+const ospfUn = szenario('ospf-unnumbered', { lang: 'en_US' }, `
+    const { injectOspfGhosts } = await import(${JSON.stringify(MODULE('build-elements.js'))});
+    const knoten = [{ id: '100', label: 'core-rtr-a' }, { id: '200', label: 'core-rtr-b' }];
+    const far = [
+        { reporter: '100', rtr_id: '', ip: '0.0.0.0' },           // unnumbered, keine ID
+        { reporter: '200', rtr_id: '', ip: '0.0.0.0' },           // anderer Router, auch unnumbered
+        { reporter: '100', rtr_id: '10.255.0.7', ip: '0.0.0.0' }  // unnumbered MIT Router-ID -> echter Geist
+    ];
+    const r = injectOspfGhosts(knoten, [], far);
+    const ghosts = r.nodes.filter(function(n){ return n._isOspfGhost; });
+    console.log(JSON.stringify({
+        ghostNodes:  ghosts.length,
+        ghostId:     (ghosts[0] || {}).id || '',
+        anyZeroGhost: ghosts.some(function(n){
+            return String(n.id).indexOf('0.0.0.0') !== -1 || n.label === '0.0.0.0';
+        })
+    }));
+`);
+if (ospfUn) {
+    // Zwei addresslose Nachbarn OHNE Router-ID verschwinden (keine Identitaet);
+    // der eine MIT Router-ID bleibt ein echter, nach ihr benannter Geist. Es
+    // entsteht KEIN gemeinsamer ospfghost_0.0.0.0 (der alte False-Merge).
+    pruefe('nur der Peer mit Router-ID wird Geist', ospfUn.ghostNodes, 1);
+    pruefe('kein 0.0.0.0-Sammelgeist',              ospfUn.anyZeroGhost, false);
+    pruefe('Geist traegt die Router-ID',            ospfUn.ghostId, 'ospfghost_10.255.0.7');
+}
+
+console.log('\n  BGP-Fernenden (§71): eBGP-Peer ohne Host als Geist, AS-beschriftet\n');
+const bgpg = szenario('bgp-ghosts', { lang: 'en_US' }, `
+    const { injectBgpGhosts, buildEdgeElements } = await import(${JSON.stringify(MODULE('build-elements.js'))});
+    const knoten = [{ id: '100', label: 'core-rtr-a' }, { id: '200', label: 'core-rtr-b' }];
+    const far = [
+        { reporter: '100', rtr_id: '198.51.100.1', ip: '203.0.113.9', remote_as: '64501' },  // ISP, von 100
+        { reporter: '200', rtr_id: '198.51.100.1', ip: '203.0.113.9', remote_as: '64501' },  // DERSELBE, von 200
+        { reporter: '999', rtr_id: '', ip: '', remote_as: '64502' },                         // Melder nicht auf Karte -> raus
+        { reporter: '100', rtr_id: '', ip: '', remote_as: '' }                               // ohne Identitaet -> raus
+    ];
+    const r = injectBgpGhosts(knoten, [], far);
+    const ghostNode = r.nodes.filter(function(n){ return n._isBgpGhost; });
+    const edgeEls = buildEdgeElements(r.edges, r.nodes);
+    const bgpGhostEdge = edgeEls.filter(function(el){
+        return el.data._isGhostEdge && el.data.kind === 'bgp' && el.data._isBgpEdge;
+    });
+    // Multihoming: zwei VERSCHIEDENE Router im SELBEN AS (eBGP zu zwei
+    // ISP-Border-Routern) muessen ZWEI Geister bleiben, nicht zu einem per-AS
+    // verschmelzen. Identitaet ist das Geraet (Router-ID/IP), nicht das AS.
+    const multi = injectBgpGhosts([{ id: '100', label: 'rtr' }], [], [
+        { reporter: '100', rtr_id: '198.51.100.1', ip: '203.0.113.9', remote_as: '64501' },
+        { reporter: '100', rtr_id: '198.51.100.2', ip: '203.0.113.10', remote_as: '64501' }
+    ]);
+    console.log(JSON.stringify({
+        ghostNodes:  ghostNode.length,
+        ghostLabel:  (ghostNode[0] || {}).label || '',
+        ghostAsn:    (ghostNode[0] || {})._ghostAsn || '',
+        ghostSrc:    ((ghostNode[0] || {})._ghostSrc || []).join(','),
+        severity:    (ghostNode[0] || {}).severity,
+        ghostEdges:  r.edges.length,
+        bgpGhostEdges: bgpGhostEdge.length,
+        edgeHasTraffic: edgeEls.some(function(el){ return el.data.trafficIn > 0 || el.data.trafficOut > 0; }),
+        multihomeGhosts: multi.nodes.filter(function(n){ return n._isBgpGhost; }).length
+    }));
+`);
+if (bgpg) {
+    pruefe('ein Geist (derselbe Peer dedupt)',       bgpg.ghostNodes,   1);
+    pruefe('Label = AS-Nummer',                      bgpg.ghostLabel,   'AS64501');
+    pruefe('AS durchgereicht',                       bgpg.ghostAsn,     '64501');
+    pruefe('Herkunft BGP',                           bgpg.ghostSrc,     'bgp');
+    pruefe('severity 0 (nichts bekannt)',            bgpg.severity,     0);
+    pruefe('zwei Kanten (je Melder eine)',           bgpg.ghostEdges,   2);
+    pruefe('beide Kanten sind BGP-Geister-Kanten',   bgpg.bgpGhostEdges, 2);
+    pruefe('Geister-Kante traegt keinen Traffic',    bgpg.edgeHasTraffic, false);
+    pruefe('Multihoming: selbes AS, 2 Router -> 2 Geister', bgpg.multihomeGhosts, 2);
+}
+
+console.log('\n  IP/ARP-Kante (§71-Abschluss): getypt, gated, kein Kabel\n');
+const iparp = szenario('ip-edge', { lang: 'en_US' }, `
+    const { buildEdgeElements } = await import(${JSON.stringify(MODULE('build-elements.js'))});
+    const nodes = [{ id: '100', label: 'fw' }, { id: '200', label: 'nas' }];
+    const edges = [{ id: 'ip_100_200', from: '100', to: '200', _type: 'ip',
+                    src: ['ip'], confidence: 'ip-mutual', reporter: '100' }];
+    // Overlay AUS -> die Kante darf NICHT im Graphen sein.
+    window._ntIpOn = false;
+    const off = buildEdgeElements(edges, nodes);
+    // Overlay AN -> Kante erscheint, kind 'ip', kein Kabel, kein Traffic.
+    window._ntIpOn = true;
+    const on = buildEdgeElements(edges, nodes);
+    const ipEl = on.filter(function(el){ return el.data.kind === 'ip'; });
+    console.log(JSON.stringify({
+        whenOff: off.length,
+        whenOn:  ipEl.length,
+        isLLDP:  (ipEl[0] || {data:{}}).data.isLLDP,
+        isIpEdge: (ipEl[0] || {data:{}}).data._isIpEdge,
+        traffic: on.some(function(el){ return el.data.trafficIn > 0 || el.data.trafficOut > 0; })
+    }));
+`);
+if (iparp) {
+    pruefe('Overlay aus -> Kante nicht im Graphen', iparp.whenOff, 0);
+    pruefe('Overlay an -> eine IP-Kante',           iparp.whenOn,  1);
+    pruefe('IP-Kante ist kein LLDP/Kabel',          iparp.isLLDP,  false);
+    pruefe('IP-Kante traegt _isIpEdge',             iparp.isIpEdge, true);
+    pruefe('IP-Kante traegt keinen Traffic',        iparp.traffic, false);
+}
+
 console.log('\n  Layout "auto": wann die eigene Anordnung noch gilt\n');
 const positionen = {};
 for (let i = 1; i <= 30; i++) positionen['h' + i] = { x: i * 50, y: i * 30 };
@@ -1727,6 +1870,61 @@ if (takt) {
     pruefe('ohne Knotenzahl der kleine Takt',  takt.nichts,   [30000, '30s']);
 }
 
+// Struktur-Signatur (P2-a): entscheidet, ob der Auto-Refresh in-place
+// aktualisiert oder voll neu rendert. Muss gegen REIHENFOLGE und RICHTUNG
+// stabil sein (sonst renderte jeder Refresh unnoetig neu) und auf JEDE echte
+// Struktur-Aenderung reagieren (sonst blieben neue/entfernte Elemente stehen).
+console.log('\n  Struktur-Signatur: nur echte Aenderungen loesen einen Voll-Render aus\n');
+const sig = szenario('structsig', { lang: 'en_US' }, `
+    const U = await import(${JSON.stringify(MODULE('utils.js'))});
+    const base = U.structSig(
+        [{ id: 'a' }, { id: 'b' }, { id: 'c' }],
+        [{ source: 'a', target: 'b' }, { source: 'b', target: 'c' }]);
+    console.log(JSON.stringify({
+        base,
+        // Reihenfolge der Knoten + Kanten gedreht -> gleiche Signatur.
+        reordered: U.structSig(
+            [{ id: 'c' }, { id: 'a' }, { id: 'b' }],
+            [{ source: 'b', target: 'c' }, { source: 'a', target: 'b' }]),
+        // Kante richtungsverkehrt -> gleiche Signatur (Hostpaar ungeordnet).
+        reversed: U.structSig(
+            [{ id: 'a' }, { id: 'b' }, { id: 'c' }],
+            [{ source: 'b', target: 'a' }, { source: 'c', target: 'b' }]),
+        // from/to statt source/target -> gleiche Signatur.
+        fromto: U.structSig(
+            [{ id: 'a' }, { id: 'b' }, { id: 'c' }],
+            [{ from: 'a', to: 'b' }, { from: 'b', to: 'c' }]),
+        // Host dazu -> andere Signatur.
+        nodeAdded: U.structSig(
+            [{ id: 'a' }, { id: 'b' }, { id: 'c' }, { id: 'd' }],
+            [{ source: 'a', target: 'b' }, { source: 'b', target: 'c' }]),
+        // Host weg -> andere Signatur.
+        nodeGone: U.structSig(
+            [{ id: 'a' }, { id: 'b' }],
+            [{ source: 'a', target: 'b' }]),
+        // Kabel dazu -> andere Signatur.
+        edgeAdded: U.structSig(
+            [{ id: 'a' }, { id: 'b' }, { id: 'c' }],
+            [{ source: 'a', target: 'b' }, { source: 'b', target: 'c' }, { source: 'a', target: 'c' }]),
+        // Kabel weg -> andere Signatur.
+        edgeGone: U.structSig(
+            [{ id: 'a' }, { id: 'b' }, { id: 'c' }],
+            [{ source: 'a', target: 'b' }]),
+        empty: U.structSig([], []),
+        emptyStable: U.structSig(undefined, undefined),
+    }));
+`);
+if (sig) {
+    pruefe('Reihenfolge egal -> gleich',        sig.reordered, sig.base);
+    pruefe('Richtung egal -> gleich',           sig.reversed,  sig.base);
+    pruefe('from/to wie source/target',         sig.fromto,    sig.base);
+    pruefe('Host dazu -> verschieden',          sig.nodeAdded === sig.base, false);
+    pruefe('Host weg -> verschieden',           sig.nodeGone  === sig.base, false);
+    pruefe('Kabel dazu -> verschieden',         sig.edgeAdded === sig.base, false);
+    pruefe('Kabel weg -> verschieden',          sig.edgeGone  === sig.base, false);
+    pruefe('leer ist stabil (undefined=[])',    sig.emptyStable, sig.empty);
+}
+
 // Verschachtelte Gruppen: Zabbix' Hierarchie ist eine Namenskonvention
 // ("Berlin/Campus/Access"), und bis 5.4.2 nahm die Gruppenansicht den Namen
 // als Ganzes — bei einem Netz ueber mehrere Standorte also fast so viele
@@ -2195,6 +2393,286 @@ if (rings) {
     pruefe('Ring: Storm schlaegt Flap',                   rings.stormBeatsFlap, 'storm');
 }
 
+// ── SPOF-/Redundanz-Analyse (articulation points + bridges) ────────────────
+const spof = szenario('spof', { lang: 'en_US' }, `
+    const { analyseSpof } = await import(${JSON.stringify(MODULE('spof.js'))});
+    const E = (id, s, t) => ({ id, source: s, target: t, isLLDP: true });
+    // Dreieck: voll 2-fach verbunden -> keine Engstelle.
+    const tri  = analyseSpof([E('a','A','B'), E('b','B','C'), E('c','C','A')]);
+    // Pfad A-B-C-D: B schneidet 2 ab (Articulation), Bruecke B-C (kleinere Seite 2).
+    const path = analyseSpof([E('a','A','B'), E('b','B','C'), E('c','C','D')]);
+    // Stern U-S + 3 Blaetter: S ist Engstelle (3 abgeschnitten), KEINE Bruecke>=2.
+    const star = analyseSpof([E('u','U','S'), E('1','S','L1'), E('2','S','L2'), E('3','S','L3')]);
+    // Zwei Dreiecke ueber eine Bruecke C-D: C und D Engstellen, Bruecke C-D (3|3).
+    const twoR = analyseSpof([E('a','A','B'), E('b','B','C'), E('c','C','A'),
+        E('x','D','E'), E('y','E','F'), E('z','F','D'), E('br','C','D')]);
+    // LAG (parallele Kabel) ist KEINE Bruecke.
+    const lag  = analyseSpof([E('a','A','B'), E('b','A','B')]);
+    // Blatt-Sackgasse A-B + B-Blatt: strandet nur 1 -> nichts markiert (Rauschen aus).
+    const leaf = analyseSpof([E('a','A','B'), E('l','B','L')]);
+    // Nicht-Kabel (isLLDP:false / Ghost) wird ignoriert.
+    const nonc = analyseSpof([{ id:'h', source:'A', target:'B', isLLDP:false }]);
+    console.log(JSON.stringify({
+        triN: tri.spofNodes, triE: tri.spofEdges,
+        pathN: path.spofNodes, pathE: path.spofEdges, pathB: path.nodeStatus.B, pathBridge: path.edgeStatus.b,
+        starN: star.spofNodes, starE: star.spofEdges, starS: star.nodeStatus.S,
+        twoN: twoR.spofNodes, twoE: twoR.spofEdges, twoBr: twoR.edgeStatus.br,
+        lagN: lag.spofNodes, lagE: lag.spofEdges,
+        leafN: leaf.spofNodes, leafE: leaf.spofEdges,
+        noncN: nonc.spofNodes
+    }));
+`);
+if (spof) {
+    pruefe('SPOF: Dreieck hat keine Engstelle (Knoten)',   spof.triN, 0);
+    pruefe('SPOF: Dreieck hat keine Bruecke',              spof.triE, 0);
+    pruefe('SPOF: Pfad hat 1 Articulation Point (B)',      spof.pathN, 1);
+    pruefe('SPOF: Pfad B schneidet 2 Hosts ab',            spof.pathB, 2);
+    pruefe('SPOF: Pfad hat 1 Bruecke (B-C)',               spof.pathE, 1);
+    pruefe('SPOF: Pfad-Bruecke strandet 2',                spof.pathBridge, 2);
+    pruefe('SPOF: Stern-Zentrum ist Engstelle',            spof.starN, 1);
+    pruefe('SPOF: Stern-Zentrum schneidet 3 ab',           spof.starS, 3);
+    pruefe('SPOF: Stern hat keine Bruecke>=2',             spof.starE, 0);
+    pruefe('SPOF: zwei Ringe = 2 Engstellen',              spof.twoN, 2);
+    pruefe('SPOF: zwei Ringe = 1 Bruecke',                 spof.twoE, 1);
+    pruefe('SPOF: Ring-Bruecke strandet 3',                spof.twoBr, 3);
+    pruefe('SPOF: LAG ist keine Bruecke',                  spof.lagE, 0);
+    pruefe('SPOF: LAG hat keine Engstelle',                spof.lagN, 0);
+    pruefe('SPOF: Blatt-Sackgasse nicht markiert (Knoten)', spof.leafN, 0);
+    pruefe('SPOF: Blatt-Sackgasse nicht markiert (Kante)',  spof.leafE, 0);
+    pruefe('SPOF: Nicht-Kabel ignoriert',                 spof.noncN, 0);
+}
+
+// ── Stoerungskarte: eine Stoerung isolieren (Ursache + Opfer + Uplink-Pfad) ─
+const incident = szenario('incident', { lang: 'en_US' }, `
+    const { incidentView } = await import(${JSON.stringify(MODULE('incident-mode.js'))});
+    const E = (id, s, t) => ({ id, source: s, target: t });
+    // R(root) - A(FW,down) - B,C(down); zusaetzlich R - D(gesund).
+    const edges = [E('ra','R','A'), E('ab','A','B'), E('ac','A','C'), E('rd','R','D')];
+    const down  = ['A','B','C'];
+    const roots = ['R'];
+    // Klick auf ein OPFER (B): Ursache A, Opfer B+C, Uplink A->R.
+    const vB = incidentView(edges, down, roots, 'B');
+    // Klick auf die URSACHE (A) selbst: dieselbe Stoerung.
+    const vA = incidentView(edges, down, roots, 'A');
+    // Klick auf einen GESUNDEN Host (D): keine Stoerung.
+    const vD = incidentView(edges, down, roots, 'D');
+    // Uplink-Pfad DURCH einen lebenden Switch: R - U(gesund) - A(down) - B(down).
+    const chain = incidentView(
+        [E('ru','R','U'), E('ua','U','A'), E('ab','A','B')], ['A','B'], ['R'], 'B');
+    console.log(JSON.stringify({
+        vB_found: vB.found, vB_cause: vB.cause, vB_victims: vB.victims.slice().sort(),
+        vB_uplink: vB.uplinkNodes, vB_keepD: !!vB.keep['D'], vB_keepR: !!vB.keep['R'],
+        vA_cause: vA.cause, vA_victimsN: vA.victims.length,
+        vD_found: vD.found,
+        chain_cause: chain.cause, chain_victimsN: chain.victims.length, chain_uplink: chain.uplinkNodes
+    }));
+`);
+if (incident) {
+    pruefe('Incident: Klick auf Opfer findet eine Stoerung', incident.vB_found, true);
+    pruefe('Incident: Ursache ist der Frontier-Host A',      incident.vB_cause, 'A');
+    pruefe('Incident: Opfer sind B und C',                   incident.vB_victims, ['B', 'C']);
+    pruefe('Incident: Uplink-Pfad Ursache->Wurzel',          incident.vB_uplink, ['A', 'R']);
+    pruefe('Incident: gesunder Zweig NICHT im Keep (D)',     incident.vB_keepD, false);
+    pruefe('Incident: Wurzel bleibt im Keep (R)',            incident.vB_keepR, true);
+    pruefe('Incident: Klick auf Ursache == selbe Stoerung',  incident.vA_cause, 'A');
+    pruefe('Incident: Ursache-Klick zaehlt 2 Opfer',         incident.vA_victimsN, 2);
+    pruefe('Incident: gesunder Host hat keine Stoerung',     incident.vD_found, false);
+    pruefe('Incident: Uplink laeuft durch lebenden Switch U', incident.chain_uplink, ['A', 'U', 'R']);
+    pruefe('Incident: Kette zaehlt 1 Opfer',                 incident.chain_victimsN, 1);
+}
+
+// ── Ausfallvergleich: rueckwaerts die beste Einzel-Ausfall-Erklaerung ──────
+const fc = szenario('failure-compare', { lang: 'en_US' }, `
+    const { compareFailures } = await import(${JSON.stringify(MODULE('failure-compare.js'))});
+    const E = (id, s, t) => ({ id, source: s, target: t });
+
+    // A) Topologie kodiert die Aufspaltung: der VLAN-/Uplink-Zweig GA traegt
+    // genau die 8 down-Hosts, GB die 4 lebenden. Ein Kabelschnitt S–GA (oder
+    // der Knoten GA) erklaert exakt die 8 — der Switch-Total (S) traefe auch
+    // die 4 lebenden mit (Gegenbeleg).
+    const eA = [E('rs','R','S'), E('ea','S','GA'), E('eb','S','GB')];
+    for (var i=1;i<=8;i++) eA.push(E('ha'+i,'GA','h'+i));
+    for (var j=1;j<=4;j++) eA.push(E('ub'+j,'GB','u'+j));
+    const downA = ['GA','h1','h2','h3','h4','h5','h6','h7','h8'];
+    const rA = compareFailures(eA, downA, ['R'], {});
+    const sCand = rA.ranked.filter(function(c){ return c.kind==='node' && c.id==='S'; })[0] || null;
+
+    // B) Topologie kodiert die Aufspaltung NICHT: alle 12 haengen direkt an S,
+    // S einfach angebunden. Kein Kabelschnitt erklaert die 8 — der beste
+    // Kandidat ist der Switch-Total, der aber die 4 lebenden (und S selbst)
+    // ueber-trifft. Diese Ueber-Treffer sind die ehrliche Luecke.
+    const eB = [E('rs','R','S')];
+    for (var k=1;k<=8;k++) eB.push(E('dh'+k,'S','h'+k));
+    for (var m=1;m<=4;m++) eB.push(E('du'+m,'S','u'+m));
+    const downB = ['h1','h2','h3','h4','h5','h6','h7','h8'];
+    const rB = compareFailures(eB, downB, ['R'], {});
+
+    // C) Zwei konkurrierende Erklaerungen, die sich UNTERSCHEIDEN: h1 nur ueber
+    // A, h3 nur ueber B, h2 zweifach angebunden. down={h1,h3}. Kein Einzel-
+    // ausfall erklaert beide -> top-2 zeigen verschiedene Mengen, distinguish
+    // weist auf die trennende Messung.
+    const eC = [E('ra','R','A'), E('rb','R','B'), E('ah1','A','h1'),
+                E('ah2','A','h2'), E('bh2','B','h2'), E('bh3','B','h3')];
+    const rC = compareFailures(eC, ['h1','h3'], ['R'], {});
+
+    // D) Kein beobachteter Ausfall -> nichts zu erklaeren.
+    const rD = compareFailures(eA, [], ['R'], {});
+
+    console.log(JSON.stringify({
+        A_found: rA.found, A_bestScore: rA.best.score,
+        A_bestMatched: rA.best.matched.length, A_bestExtra: rA.best.extra.length,
+        A_bestMissing: rA.best.missing.length,
+        A_sExtra: sCand ? sCand.extra.length : -1,
+        A_distinguish: rA.distinguish.length,
+        B_bestMatched: rB.best.matched.length, B_bestExtra: rB.best.extra.length,
+        B_bestMissing: rB.best.missing.length, B_bestKind: rB.best.kind,
+        C_found: rC.found, C_bestMatched: rC.best.matched.length,
+        C_bestMissing: rC.best.missing.length, C_rankedN: rC.ranked.length,
+        C_distHasH1: rC.distinguish.indexOf('h1') >= 0,
+        C_distHasH3: rC.distinguish.indexOf('h3') >= 0,
+        D_found: rD.found
+    }));
+`);
+if (fc) {
+    pruefe('FC: A findet eine Erklaerung',              fc.A_found, true);
+    pruefe('FC: A beste Erklaerung ist perfekt',        fc.A_bestScore, 1);
+    pruefe('FC: A erklaert genau die 9 (GA+8 Hosts)',   fc.A_bestMatched, 9);
+    pruefe('FC: A bester Kandidat ohne Ueber-Treffer',  fc.A_bestExtra, 0);
+    pruefe('FC: A bester Kandidat ohne Luecke',         fc.A_bestMissing, 0);
+    pruefe('FC: A Switch-Total ueber-trifft (Gegenbeleg)', fc.A_sExtra, 6);
+    pruefe('FC: A zwei deckungsgleiche Erklaerungen -> kein Pruefpunkt', fc.A_distinguish, 0);
+    pruefe('FC: B erklaert die 8 beobachteten',         fc.B_bestMatched, 8);
+    pruefe('FC: B ueber-trifft um 5 (S + 4 lebende)',   fc.B_bestExtra, 5);
+    pruefe('FC: B ohne unerklaerte Luecke',             fc.B_bestMissing, 0);
+    pruefe('FC: B bester Kandidat ist ein Knoten',      fc.B_bestKind, 'node');
+    pruefe('FC: C findet (teilweise) Erklaerungen',     fc.C_found, true);
+    pruefe('FC: C beste erklaert nur 1 von 2',          fc.C_bestMatched, 1);
+    pruefe('FC: C beste laesst 1 offen',                fc.C_bestMissing, 1);
+    pruefe('FC: C hat mindestens zwei Kandidaten',      fc.C_rankedN >= 2, true);
+    pruefe('FC: C Pruefpunkt umfasst h1',               fc.C_distHasH1, true);
+    pruefe('FC: C Pruefpunkt umfasst h3',               fc.C_distHasH3, true);
+    pruefe('FC: D ohne Ausfall -> nichts zu erklaeren', fc.D_found, false);
+}
+
+// ── Proxy-Perspektive: Mess-Richtung + blinde Flecken ─────────────────────
+const pv = szenario('proxy-view', { lang: 'en_US' }, `
+    const { analyseVantage } = await import(${JSON.stringify(MODULE('proxy-view.js'))});
+    var nodes = [
+        { id:'h1', proxy_name:'pA', proxy_online:true },
+        { id:'h2', proxy_name:'pB', proxy_online:false },
+        { id:'h3', proxy_name:'pB', proxy_online:false },
+        { id:'h4', proxy_group_name:'gX', proxy_group_online:false },
+        { id:'h5' }                                   // direkt am Server
+    ];
+    var r = analyseVantage(nodes);
+    // Mischfall: eine Richtung mit einem online- UND einem offline-Host -> blind.
+    var mix = analyseVantage([
+        { id:'a', proxy_name:'pM', proxy_online:true },
+        { id:'b', proxy_name:'pM', proxy_online:false }
+    ]);
+    console.log(JSON.stringify({
+        pAonline: r.vantages['proxy:pA'].online,
+        pBonline: r.vantages['proxy:pB'].online,
+        pBhosts: r.vantages['proxy:pB'].hosts.slice().sort(),
+        serverKind: r.vantages['server'].kind,
+        serverBlind: r.vantages['server'].online === false,
+        blindHostsN: r.blindHosts.length,
+        blindHasH2: r.blindHosts.indexOf('h2') >= 0,
+        blindHasH4: r.blindHosts.indexOf('h4') >= 0,
+        blindHasH1: r.blindHosts.indexOf('h1') >= 0,
+        blindVantagesN: r.blindVantages.length,
+        orderFirst: r.order[0],
+        orderLast: r.order[r.order.length - 1],
+        mixOnline: mix.vantages['proxy:pM'].online
+    }));
+`);
+if (pv) {
+    pruefe('PV: Online-Proxy ist online',            pv.pAonline, true);
+    pruefe('PV: Offline-Proxy ist offline',          pv.pBonline, false);
+    pruefe('PV: Offline-Proxy traegt beide Hosts',   pv.pBhosts, ['h2', 'h3']);
+    pruefe('PV: Host ohne Proxy ist Server-Sicht',   pv.serverKind, 'server');
+    pruefe('PV: Server-Sicht ist kein blinder Fleck', pv.serverBlind, false);
+    pruefe('PV: drei Hosts im blinden Fleck',        pv.blindHostsN, 3);
+    pruefe('PV: blind enthaelt h2 (Offline-Proxy)',  pv.blindHasH2, true);
+    pruefe('PV: blind enthaelt h4 (Offline-Gruppe)', pv.blindHasH4, true);
+    pruefe('PV: blind enthaelt NICHT h1 (online)',   pv.blindHasH1, false);
+    pruefe('PV: zwei Richtungen offline',            pv.blindVantagesN, 2);
+    pruefe('PV: groesste Richtung zuerst (pB, 2)',   pv.orderFirst, 'proxy:pB');
+    pruefe('PV: Server-Sicht zuletzt',               pv.orderLast, 'server');
+    pruefe('PV: eine offline-Meldung macht Richtung blind', pv.mixOnline, false);
+}
+
+// ── Fokus-Filter: N Hops um einen Host (deckt die edgeEnds-Umstellung ab) ──
+const foc = szenario('focus-filter', { lang: 'en_US' }, `
+    const F = await import(${JSON.stringify(MODULE('focus-mode.js'))});
+    F.setFocusRenderCallback(function(){});
+    var nodes = ['A','B','C','D','E'].map(function(id){ return { id: id }; });
+    // Pfad A-B-C-D-E, Kanten in {from,to}-Form (Backend).
+    var edges = [
+        { from:'A', to:'B' }, { from:'B', to:'C' }, { from:'C', to:'D' }, { from:'D', to:'E' }
+    ];
+    F.setFocus('C', 1);
+    var r1 = F.filterToFocus(nodes, edges);        // 1 Hop um C -> B,C,D
+    F.setFocus('C', 2);
+    var r2 = F.filterToFocus(nodes, edges);        // 2 Hops -> alle 5
+    // Dieselbe Topologie in {source,target}-Form (Cytoscape) -> edgeEnds muss
+    // beide Schreibweisen gleich behandeln.
+    F.setFocus('C', 1);
+    var r3 = F.filterToFocus(
+        [{id:'B'},{id:'C'},{id:'D'}],
+        [{ source:'B', target:'C' }, { source:'C', target:'D' }]);
+    console.log(JSON.stringify({
+        r1found: r1.found, r1shown: r1.shown,
+        r1ids: r1.nodes.map(function(n){ return n.id; }).sort(),
+        r2shown: r2.shown,
+        r3shown: r3.shown
+    }));
+`);
+if (foc) {
+    pruefe('Focus: 1 Hop um C zeigt 3 Knoten',        foc.r1shown, 3);
+    pruefe('Focus: 1 Hop um C = B,C,D',               foc.r1ids, ['B', 'C', 'D']);
+    pruefe('Focus: 2 Hops zeigen alle 5',             foc.r2shown, 5);
+    pruefe('Focus: {source,target}-Form gleich (3)',  foc.r3shown, 3);
+}
+
+// ── Node-Resilience-Ampel (SPOF + Ring + Uplink + Stack je Knoten) ─────────
+const resil = szenario('resilience', { lang: 'en_US' }, `
+    const { analyseResilience } = await import(${JSON.stringify(MODULE('resilience.js'))});
+    const E = (id, s, t) => ({ id, source: s, target: t, isLLDP: true });
+    const N = (id, m) => m ? ({ id, stack: { members: m, failed: null } }) : ({ id });
+    // Dreieck: alle auf Ring -> good.
+    const tri  = analyseResilience([E('a','A','B'), E('b','B','C'), E('c','C','A')], []);
+    // Pfad A-B-C-D: B choke (SPOF), C Durchgangsknoten ohne Ring -> single, A/D single.
+    const path = analyseResilience([E('a','A','B'), E('b','B','C'), E('c','C','D')], []);
+    // Stern: Zentrum choke, Blaetter single.
+    const star = analyseResilience([E('u','U','S'), E('1','S','L1'), E('2','S','L2'), E('3','S','L3')], []);
+    // Diamant: alle auf einem Zyklus -> good.
+    const dia  = analyseResilience([E('a','A','B'), E('b','A','C'), E('c','B','D'), E('d','C','D')], []);
+    // Stack single-homed: B ist Stack x2, aber nur 1 Uplink -> bleibt single, why.stack=2.
+    const stk  = analyseResilience([E('a','A','B')], [N('B', 2), N('A')]);
+    console.log(JSON.stringify({
+        triGood: tri.counts.good, triFragile: tri.counts.fragile,
+        pathB: path.tiers.B, pathC: path.tiers.C, pathChoke: path.counts.choke, pathSingle: path.counts.single,
+        starS: star.tiers.S, starSingle: star.counts.single, starGood: star.counts.good,
+        diaGood: dia.counts.good,
+        stkB: stk.tiers.B, stkStack: stk.why.B.stack
+    }));
+`);
+if (resil) {
+    pruefe('Resilience: Dreieck alle good',               resil.triGood, 3);
+    pruefe('Resilience: Dreieck nichts fragil',           resil.triFragile, 0);
+    pruefe('Resilience: Pfad B ist Engpass',              resil.pathB, 'choke');
+    pruefe('Resilience: Pfad C (Durchgang, kein Ring) single', resil.pathC, 'single');
+    pruefe('Resilience: Pfad 1 Engpass',                  resil.pathChoke, 1);
+    pruefe('Resilience: Pfad 3 single',                   resil.pathSingle, 3);
+    pruefe('Resilience: Stern-Zentrum Engpass',           resil.starS, 'choke');
+    pruefe('Resilience: Stern 4 single',                  resil.starSingle, 4);
+    pruefe('Resilience: Stern 0 good',                    resil.starGood, 0);
+    pruefe('Resilience: Diamant alle good',               resil.diaGood, 4);
+    pruefe('Resilience: Stack-single bleibt single',      resil.stkB, 'single');
+    pruefe('Resilience: Stack als Zusatz vermerkt',       resil.stkStack, 2);
+}
+
 // ── Layout-Import: ueberlagern statt ersetzen ──────────────────────────────
 // Die reinen Merge-Helfer und die Datei-Pruefung — der Teil, an dem der alte
 // Import scheiterte (Teildatei loeschte Bestand). Hier ohne Browser pruefbar.
@@ -2442,6 +2920,265 @@ if (li) {
     pruefe('Teildatei: KEIN pinned-Abschnitt',          li.teilNoPinned, false);
     pruefe('Minimaldatei: KEIN positions-Abschnitt',    li.minimalNoPos, false);
     pruefe('Falsches Format wirft',                     li.wirftFormat, true);
+}
+
+// ── Undo/Redo: Extras (Pins/Notizen/Links), nicht nur Positionen ───────────
+//
+// Die Historie war lange positions-only. Seit dem Ausbau traegt jeder Schritt
+// auch die „Extras", die der Orchestrator ueber configureLayoutHistory({extras})
+// hereinreicht. Hier wird die GENERISCHE Mechanik der Stapel geprueft — mit
+// einer eingespeisten Attrappe fuer read/apply/equal und einem Mini-cy, ganz
+// ohne Cytoscape/DOM. Zwei Zusagen stehen im Zentrum:
+//   1. ein reiner Extras-Zug (Pin gesetzt, Position gleich) ist ein Schritt,
+//   2. ein reines Positions-Undo fasst die Extras NICHT an (kein Link-/Pin-POST)
+//      — modelliert ueber eine differenzbasierte apply-Attrappe, die nur zaehlt,
+//      was sich wirklich aendert.
+console.log('\n  Undo/Redo: Pins/Notizen/Links, nicht nur Positionen\n');
+const ur = szenario('undo-redo-extras', { lang: 'en_US' }, `
+    const H = await import(${JSON.stringify(MODULE('layout-history.js'))});
+
+    // Mini-cy: Positionen in einer Tabelle, der Rest ist Beiwerk.
+    const P = { n1: { x: 0, y: 0 }, n2: { x: 10, y: 10 } };
+    const mkNode = (id) => ({ id: () => id, position: (p) => {
+        if (p) { P[id].x = p.x; P[id].y = p.y; return; }
+        return { x: P[id].x, y: P[id].y };
+    } });
+    const coll = () => { const a = Object.keys(P).map(mkNode);
+        return { forEach: (f) => a.forEach(f), map: (f) => a.map(f) }; };
+    const cy = { nodes: coll, batch: (f) => f() };
+
+    // Extras-Attrappe: Pins/Notizen/Links in einem Speicher ausserhalb von cy
+    // (wie in echt: sie kommen aus storage.js, nicht aus Knotenpositionen).
+    // apply ist DIFFERENZBASIERT und zaehlt jeden echten Schreibvorgang.
+    const state = { pins: [], notes: {}, links: [] };
+    let writes = 0;
+    const copy = (x) => JSON.parse(JSON.stringify(x));
+    const norm = (s) => ({ pins: s.pins.slice().sort(), notes: copy(s.notes),
+        links: s.links.map(copy).sort((a, b) =>
+            JSON.stringify(a) < JSON.stringify(b) ? -1 : 1) });
+    const extras = {
+        read: () => norm(state),
+        equal: (a, b) => JSON.stringify(a) === JSON.stringify(b),
+        apply: (cyi, ex) => { const cur = norm(state);
+            if (JSON.stringify(cur.pins)  !== JSON.stringify(ex.pins))  { state.pins  = copy(ex.pins);  writes++; }
+            if (JSON.stringify(cur.notes) !== JSON.stringify(ex.notes)) { state.notes = copy(ex.notes); writes++; }
+            if (JSON.stringify(cur.links) !== JSON.stringify(ex.links)) { state.links = copy(ex.links); writes++; }
+        }
+    };
+    H.configureLayoutHistory({ extras });
+
+    // 1) reiner Pin-Zug (Position unveraendert) ist ein Schritt
+    H.markBeforeDrag(cy);
+    state.pins = ['n1'];
+    H.commitDrag(cy);
+    const afterPin = { canUndo: H.canUndo(), canRedo: H.canRedo() };
+
+    // 2) Undo nimmt den Pin zurueck
+    H.undoLayout(cy);
+    const afterUndo = { pins: state.pins.slice(), canRedo: H.canRedo() };
+
+    // 3) Redo setzt ihn wieder
+    H.redoLayout(cy);
+    const afterRedo = { pins: state.pins.slice() };
+
+    // 4) No-op (nichts geaendert) legt keinen Schritt an — bewiesen durch
+    //    Leeren des Undo-Stapels: genau EIN Schritt (der Pin) ist drin.
+    H.markBeforeDrag(cy);
+    H.commitDrag(cy);
+    let drains = 0;
+    while (H.canUndo() && drains < 9) { H.undoLayout(cy); drains++; }
+
+    // 5) Positions-only-Zug: Undo stellt die Position her, ruehrt aber keine
+    //    Extras an (writes bleibt stehen).
+    while (H.canRedo()) H.redoLayout(cy);   // Stapel neutralisieren
+    const before = state.pins.slice();
+    H.markBeforeDrag(cy);
+    P.n1.x = 999;
+    H.commitDrag(cy);
+    const wBefore = writes;
+    H.undoLayout(cy);
+    const posOnly = { noWrite: writes === wBefore, x: P.n1.x, pinsUntouched: state.pins.slice() };
+
+    console.log(JSON.stringify({ afterPin, afterUndo, afterRedo, drains, posOnly, before }));
+`);
+if (ur) {
+    pruefe('reiner Pin-Zug ist ein Schritt',          ur.afterPin, { canUndo: true, canRedo: false });
+    pruefe('Undo nimmt den Pin zurueck',              ur.afterUndo, { pins: [], canRedo: true });
+    pruefe('Redo setzt den Pin wieder',               ur.afterRedo, { pins: ['n1'] });
+    pruefe('No-op legt keinen Schritt an',            ur.drains, 1);
+    pruefe('Positions-Undo schreibt keine Extras',    ur.posOnly.noWrite, true);
+    pruefe('Positions-Undo stellt die Position her',  ur.posOnly.x, 0);
+    pruefe('Positions-Undo laesst Pins unberuehrt',   ur.posOnly.pinsUntouched, ur.before);
+}
+
+// ── Standortansicht: Baum aus verschachtelten Hostgruppen ──────────────────
+//
+// buildSiteTree ist reine Logik (kein DOM) und baut aus node.groups den
+// Standortbaum. Zwei Zusagen stehen im Zentrum: ein Host unter MEHREREN Pfaden
+// zaehlt im gemeinsamen Vorfahren nur EINMAL (hostIds ist ein Set), und die
+// Gerätetyp-Blattebene kommt nur bei byType:true dazu.
+console.log('\n  Standortansicht: Baum aus Hostgruppen\n');
+const sites = szenario('sites-tree', { lang: 'en_US' }, `
+    const { buildSiteTree, NO_LOCATION } = await import(${JSON.stringify(MODULE('render-sites.js'))});
+    const nodes = [
+        { id: '1', label: 'core',  type: 'switch', severity: 4, groups: ['Kunden/München/Access', 'Kunden/München/Core'] },
+        { id: '2', label: 'edge',  type: 'switch', severity: 1, groups: ['Kunden/München/Access'] },
+        { id: '3', label: 'rtr',   type: 'router', severity: 0, groups: ['Kunden/Berlin/Core'] },
+        { id: '4', label: 'loner', type: 'server', severity: 2, groups: ['Flache Gruppe'] },
+        { id: '5', label: 'nogrp', type: 'server', severity: 0, groups: [] }
+    ];
+    const tree = buildSiteTree(nodes, { byType: true });
+    const kunden = tree.children['g:Kunden'];
+    const muc = kunden.children['g:München'];
+    const access = muc.children['g:Access'];
+    const noloc = tree.children['g:' + NO_LOCATION];
+    const out = {
+        hasKunden:     !!kunden,
+        kundenCount:   kunden.hostIds.size,                  // 1,2,3 -> 3 (Host 1 unter zwei Pfaden, einmal gezaehlt)
+        mucCount:      muc.hostIds.size,                     // 1,2 -> 2
+        accessHosts:   access.hostIds.size,                  // 1,2 -> 2
+        accessType:    !!access.children['t:switch'],        // byType -> Typ-Ebene da
+        accessNoDirect: access.hosts.length,                 // byType -> Hosts haengen am Typknoten, nicht hier -> 0
+        typeHosts:     access.children['t:switch'].hosts.length, // 1,2 -> 2
+        mucMaxSev:     muc.maxSev,                            // max(4,1) -> 4
+        nolocCount:    noloc ? noloc.hostIds.size : -1,       // 4,5 -> 2
+        berlinCore:    kunden.children['g:Berlin'].children['g:Core'].hostIds.size  // 3 -> 1
+    };
+    const flat = buildSiteTree(nodes, { byType: false });
+    const access2 = flat.children['g:Kunden'].children['g:München'].children['g:Access'];
+    out.noTypeLevel      = !access2.children['t:switch'];     // keine Typ-Ebene
+    out.access2Direct    = access2.hosts.length;              // Hosts direkt am Gruppenknoten -> 2
+    console.log(JSON.stringify(out));
+`);
+if (sites) {
+    pruefe('Kunden-Knoten existiert',                  sites.hasKunden, true);
+    pruefe('Host unter zwei Pfaden zaehlt einmal',     sites.kundenCount, 3);
+    pruefe('München-Zaehler dedupliziert',             sites.mucCount, 2);
+    pruefe('Access-Hostzahl dedupliziert',             sites.accessHosts, 2);
+    pruefe('Typ-Ebene vorhanden (byType)',             sites.accessType, true);
+    pruefe('byType: Hosts nicht am Gruppenknoten',     sites.accessNoDirect, 0);
+    pruefe('byType: Hosts am Typknoten',               sites.typeHosts, 2);
+    pruefe('Severity propagiert als Maximum',          sites.mucMaxSev, 4);
+    pruefe('Hosts ohne Gruppe unter Ohne-Standort',    sites.nolocCount, 2);
+    pruefe('Berlin/Core',                              sites.berlinCore, 1);
+    pruefe('byType:false ohne Typ-Ebene',              sites.noTypeLevel, true);
+    pruefe('byType:false haengt Hosts direkt an',      sites.access2Direct, 2);
+}
+
+console.log('\n  Zeitreise: Topologie-Diff auf die Live-Kanten\n');
+const topo = szenario('toposnap', { lang: 'en_US' }, `
+    const { applyTopoDiffToEdges } = await import(${JSON.stringify(MODULE('history-mode.js'))});
+    const nodes = [{ id: '9' }, { id: '10' }, { id: '20' }, { id: '30' }];
+    const edges = [
+        { id: 'e1', from: '10', to: '20' },   // nur 10-20 liegt jetzt
+        // e2 steht bewusst in UMGEKEHRTER + numerisch-vs-lexikografisch
+        // abweichender Reihenfolge zum Backend-Schluessel '9|10' (PHP sort():
+        // numerisch "9|10", ein JS .sort() gaebe "10|9"). Faengt den Regress,
+        // dass die neu-Markierung ueber eine Reihenfolge-Annahme liefe.
+        { id: 'e2', from: '10', to: '9' },
+    ];
+    const diff = {
+        added:   [{ a: 'A', b: 'B', k: '10|20' },
+                  { a: 'E', b: 'F', k: '9|10' }],           // 9-10 neu seit T
+        removed: [{ a: 'C', b: 'D', k: '20|30', pa: 'Gi1', pb: 'eth2' }],  // 20-30 weg
+        moved:   [{ a: 'x', b: 'y' }],                       // nur fuer die Textzeile
+    };
+    applyTopoDiffToEdges(edges, nodes, diff);
+    const out = {};
+    out.newMarked   = edges.find((e) => e.id === 'e1')._histNew === true;
+    out.reverseMarked = edges.find((e) => e.id === 'e2')._histNew === true;
+    const gone = edges.filter((e) => e._histGone);
+    out.goneCount   = gone.length;                           // 1
+    out.goneEnds    = gone.length ? [gone[0].from, gone[0].to].sort() : [];
+    out.gonePort    = gone.length ? (gone[0].ports['20'] || '') : '';  // seitenrichtig
+
+    // Eine verschwundene Kante zu einem Knoten, der JETZT nicht auf der Karte
+    // liegt, wird NICHT injiziert (keine Kante ins Leere).
+    applyTopoDiffToEdges(edges, nodes, { added: [], removed: [{ k: '20|99' }], moved: [] });
+    out.invisibleDropped = edges.filter((e) => e._histGone).length;    // 0
+    out.newCleared       = edges.find((e) => e.id === 'e1')._histNew === undefined;
+
+    // Idempotenz: zweimal denselben Diff anwenden haeuft nicht an.
+    applyTopoDiffToEdges(edges, nodes, diff);
+    applyTopoDiffToEdges(edges, nodes, diff);
+    out.idempotentGone = edges.filter((e) => e._histGone).length;      // 1
+    out.liveKept       = edges.filter((e) => e.id === 'e1').length;    // 1
+
+    // Aufraeumen (Diff = null, z.B. History verlassen): injizierte raus, Flags weg.
+    applyTopoDiffToEdges(edges, nodes, null);
+    out.clearedGone = edges.filter((e) => e._histGone).length;         // 0
+    out.clearedNew  = edges.find((e) => e.id === 'e1')._histNew === undefined;
+    console.log(JSON.stringify(out));
+`);
+if (topo) {
+    pruefe('neue Kante seit T markiert',               topo.newMarked, true);
+    pruefe('neu-Markierung ordnungsunabhaengig (9|10 vs Kante 10->9)', topo.reverseMarked, true);
+    pruefe('verschwundene Kante injiziert',            topo.goneCount, 1);
+    pruefe('injiziert zwischen den richtigen Knoten',  topo.goneEnds, ['20', '30']);
+    pruefe('Port seitenrichtig an der Geisterkante',   topo.gonePort, 'Gi1');
+    pruefe('Kante zu unsichtbarem Knoten verworfen',   topo.invisibleDropped, 0);
+    pruefe('Markierung beim Neu-Anwenden geloescht',   topo.newCleared, true);
+    pruefe('zweimal anwenden haeuft nicht an',         topo.idempotentGone, 1);
+    pruefe('Live-Kante bleibt erhalten',               topo.liveKept, 1);
+    pruefe('Aufraeumen entfernt Geisterkanten',        topo.clearedGone, 0);
+    pruefe('Aufraeumen loescht die Markierung',        topo.clearedNew, true);
+}
+
+// Better-Maps-Export: die Ausgabe muss sein Importformat TREFFEN, sonst faellt
+// beim Import stumm ein Knoten auf "ohne Status" oder eine Kante raus. Geprueft
+// wird die Datenstruktur (nicht der Browser) und — als Gate — dass ICON_MAP
+// jeden TYPE_ICON-Typ abdeckt; ein neuer Typ ohne Eintrag fiele sonst lautlos
+// auf 'server'.
+console.log('\n  Better Maps: Export trifft sein Importformat\n');
+const bm = szenario('bettermap', { lang: 'en_US' }, `
+    const BM = await import(${JSON.stringify(MODULE('bettermap-export.js'))});
+    const { TYPE_ICON } = await import(${JSON.stringify(MODULE('icons.js'))});
+    const mkNode = (id, data, x, y) => ({ id: () => id, data: () => Object.assign({ id }, data), position: () => ({ x, y }) });
+    const mkEdge = (s, t, data) => ({ source: () => ({ id: () => s }), target: () => ({ id: () => t }), data: () => Object.assign({ source: s, target: t }, data) });
+    const nodes = [
+        mkNode('101', { type: 'switch', host: 'sw1', label: 'sw1' }, 100, 200),
+        mkNode('102', { type: 'server', host: 'srv', label: 'srv' }, 300, 210),
+        mkNode('grp1', { type: 'switch', isGroup: true, label: 'Grp' }, 0, 0),
+        mkNode('ghost_sw9', { type: 'ghost', _isGhost: true, label: 'Nbr9' }, 60, 60),
+        mkNode('internet_root', { type: 'internet', label: 'Internet' }, 400, 20),
+    ];
+    const edges = [
+        mkEdge('101', '102', { portSrc: 'Gi1/0/1', portTgt: 'eth2', src: ['lldp'] }),
+        mkEdge('101', 'grp1', {}),
+        mkEdge('ghost_sw9', 'ghost_sw9', {}),
+        mkEdge('102', 'ghost_sw9', { portTgt: 'swp1' }),
+    ];
+    const cy = { nodes: (sel) => sel === '[!isGroup]' ? nodes.filter((n) => !n.data().isGroup) : nodes, edges: () => edges };
+    const doc = JSON.parse(BM.buildBetterMap(cy));
+    const byId = {}; doc.nodes.forEach((n) => { byId[n.id] = n; });
+    const missing = Object.keys(TYPE_ICON).filter((t) => !(t in BM.ICON_MAP));
+    console.log(JSON.stringify({
+        nodeCount: doc.nodes.length,
+        iconSwitch: byId['101'].icon, iconServer: byId['102'].icon,
+        iconGhost: byId['ghost_sw9'].icon, iconInternet: byId['internet_root'].icon,
+        hostidSwitch: byId['101'].hostid, hostidGhost: byId['ghost_sw9'].hostid,
+        hostidInternet: byId['internet_root'].hostid,
+        linkCount: doc.links.length,
+        linkLabels: doc.links.map((l) => l.label).sort(),
+        sourceV: byId['101'].source.v,
+        settingsOk: doc.settings.grid === true && doc.settings.linkStyle === 'curve',
+        iconMissing: missing,
+    }));
+`);
+if (bm) {
+    pruefe('Knoten: Gruppe raus, Ghost + Internet drin', bm.nodeCount, 4);
+    pruefe('Switch -> switch-Icon',                      bm.iconSwitch, 'switch');
+    pruefe('Server -> server-Icon',                      bm.iconServer, 'server');
+    pruefe('Ghost -> generic-Icon',                      bm.iconGhost, 'generic');
+    pruefe('Internet -> cloud-Icon',                     bm.iconInternet, 'cloud');
+    pruefe('echter Host: numerische hostid',             bm.hostidSwitch, '101');
+    pruefe('Ghost: keine hostid',                        bm.hostidGhost, '');
+    pruefe('Internet: keine hostid',                     bm.hostidInternet, '');
+    pruefe('Links: Gruppenkante + Selbst-Loop raus',     bm.linkCount, 2);
+    pruefe('Portnamen im Link-Label',                    bm.linkLabels, ['Gi1/0/1 ↔ eth2', 'swp1']);
+    pruefe('source traegt Vertragsversion',              bm.sourceV, 1);
+    pruefe('settings aus MAP_DEFAULTS',                  bm.settingsOk, true);
+    pruefe('ICON_MAP deckt jeden TYPE_ICON-Typ ab',      bm.iconMissing, []);
 }
 
 console.log('');

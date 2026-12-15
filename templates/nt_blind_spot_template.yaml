@@ -1,0 +1,49 @@
+zabbix_export:
+  version: '7.0'
+  template_groups:
+    - uuid: 79f31eeab03146229b1e019097fad672
+      name: Templates
+  templates:
+    - uuid: 86d90f9bd2b64cfc9fbbc9fa03607548
+      template: 'NT Blind Spots'
+      name: 'NT Blind Spots'
+      description: |
+        Receives the proxy-perspective blind-spot counts of the Network
+        Topology module via zabbix_sender (tools/topo-change-sender.sh as a
+        cron job - the same cron that pushes topology changes and health).
+
+        A host is a blind spot when the Zabbix proxy that monitors it is
+        offline: from the central server the host is unreachable, while it
+        may be perfectly healthy on-site. This turns the module's
+        "Vantage / blind spot" map view into an alertable signal - Zabbix
+        can trigger when a whole site goes dark from the centre, instead of
+        someone having to open the map to notice.
+
+        Sent are the number of blind hosts (nt.blind.hosts) and the number
+        of distinct offline directions/proxies behind them (nt.blind.sites).
+        Opt-in: without these items the sender simply skips the push.
+      groups:
+        - name: Templates
+      items:
+        - uuid: f977ce6ccc874f2dac81427dc5359bb0
+          name: 'NT: Blind hosts (behind an offline proxy)'
+          type: TRAP
+          key: nt.blind.hosts
+          value_type: UNSIGNED
+          history: 90d
+          trends: 365d
+          description: 'Number of hosts whose monitoring proxy is offline - unreachable from the central server. Filled by the sender cron.'
+        - uuid: 76f506b6b0ab4488b5fac078a73d6477
+          name: 'NT: Blind sites (offline proxies/directions)'
+          type: TRAP
+          key: nt.blind.sites
+          value_type: UNSIGNED
+          history: 90d
+          trends: 365d
+          description: 'Number of distinct offline proxies/directions that hosts sit behind.'
+          triggers:
+            - uuid: 5e3d1aebf2034f60b92d993f4975025b
+              expression: 'last(/NT Blind Spots/nt.blind.sites)>0'
+              name: 'Topology blind spot: {ITEM.LASTVALUE1} proxy direction(s) offline'
+              priority: HIGH
+              description: 'One or more Zabbix proxies that monitor mapped hosts are offline - those hosts are blind from the central server (they may still be healthy on-site). Open the Network Topology map, "Vantage / blind spot" layer, to see which sites. Distinguishes a site outage from a broken path to it.'

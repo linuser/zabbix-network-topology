@@ -1,13 +1,28 @@
-// layout-history.js — Undo/Redo der Knotenanordnung (Positionen).
+// layout-history.js — Undo/Redo der Karten-Bearbeitung.
 //
-// MODELL: SCHNAPPSCHUESSE, KEINE DELTAS. Jeder Schritt ist die komplette
-// Positionskarte {id:{x,y}}. Vor einer Mutation (ein beendeter Drag, ein
-// Layout-Wechsel) kommt der VORHERIGE Zustand auf den Undo-Stapel, und der
-// Redo-Stapel wird geleert. Undo/Redo tauschen zwischen den Stapeln und legen
-// den Schnappschuss auf Cytoscape. Snapshot statt Delta, weil es bei einigen
-// hundert Knoten immer noch klein ist UND robust gegen Knoten, die zwischen
-// zwei Schritten dazukommen oder verschwinden (ein Hintergrund-Refresh bringt
-// einen Geist) — fehlt ein Knoten im Schnappschuss, bleibt er einfach, wo er ist.
+// MODELL: SCHNAPPSCHUESSE, KEINE DELTAS. Jeder Schritt ist der komplette
+// bearbeitbare Zustand: die Positionskarte {id:{x,y}} UND — falls der
+// Orchestrator sie einspeist — die „Extras": Pins, Notizen, manuelle Links.
+// Vor einer Mutation (ein beendeter Drag, ein Layout-Wechsel, ein Pin-Toggle,
+// eine Notiz, ein manueller Link) kommt der VORHERIGE Zustand auf den
+// Undo-Stapel, und der Redo-Stapel wird geleert. Undo/Redo tauschen zwischen
+// den Stapeln und legen den Schnappschuss auf Cytoscape. Snapshot statt Delta,
+// weil es bei einigen hundert Knoten immer noch klein ist UND robust gegen
+// Knoten, die zwischen zwei Schritten dazukommen oder verschwinden (ein
+// Hintergrund-Refresh bringt einen Geist) — fehlt ein Knoten im Schnappschuss,
+// bleibt er einfach, wo er ist.
+//
+// DIE EXTRAS LIEGEN BEWUSST NICHT HIER. Pins/Notizen/Links haengen an
+// Cytoscape-Knotendaten, am Icon-Cache, an der KPI-Zeile und an drei
+// verschiedenen Speicherpfaden (savePinned/saveNote/setLinks) — Wissen, das in
+// storage.js/icons.js/kpi.js gehoert, nicht in diese Stapel-Mechanik. Der
+// Orchestrator reicht deshalb ueber configureLayoutHistory({extras:{read,
+// apply,equal}}) drei reine Funktionen herein: `read(cy)` liest den aktuellen
+// Extras-Zustand, `apply(cy,ex)` gleicht die Karte DIFFERENZBASIERT darauf ab
+// (nur was sich geaendert hat wird angefasst und gespeichert — ein reines
+// Positions-Undo darf keine Link-POSTs ausloesen) und `equal(a,b)` sagt, ob
+// zwei Extras-Zustaende gleich sind. Fehlen die Extras (aeltere Einbindung,
+// Test), verhaelt sich alles exakt wie die fruehere Positions-only-Fassung.
 //
 // RESET nur bei echtem ANSICHTSWECHSEL, erkannt an der Knotenmenge: ein
 // In-Place-Refresh (Normalansicht) laesst dieselben IDs stehen -> Historie
@@ -21,19 +36,24 @@ let pendingPre = null;    // Vor-Drag-Zustand zwischen 'grab' und 'dragfree'
 let lastIds = null;       // Knoten-Signatur der zuletzt gesehenen Ansicht
 let persistFn = null;     // speichert die angewandte Anordnung (focus-geschuetzt)
 let onChangeFn = null;    // meldet (canUndo, canRedo) an die Buttons
+let extrasApi = null;     // {read,apply,equal} fuer Pins/Notizen/Links (optional)
 let persistTimer = null;  // Debounce fuer das Speichern (s. schedulePersist)
 const PERSIST_MS = 400;   // wie der Drag-Auto-Save in render-tech
 
+// Ein Schnappschuss ist { pos:{id:{x,y}}, ex:<Extras|null> }. `ex` ist, was
+// extrasApi.read liefert (fuer den Orchestrator undurchsichtig — die Mechanik
+// hier vergleicht es nur ueber extrasApi.equal und gibt es an extrasApi.apply
+// zurueck, interpretiert es aber nie).
 function snapshot(cy) {
-    const s = {};
+    const pos = {};
     cy.nodes().forEach(function(n) {
         const p = n.position();
-        s[String(n.id())] = { x: p.x, y: p.y };
+        pos[String(n.id())] = { x: p.x, y: p.y };
     });
-    return s;
+    return { pos: pos, ex: extrasApi ? extrasApi.read(cy) : null };
 }
 
-function sameSnap(a, b) {
+function samePos(a, b) {
     const ka = Object.keys(a);
     if (ka.length !== Object.keys(b).length) return false;
     for (let i = 0; i < ka.length; i++) {
@@ -43,6 +63,16 @@ function sameSnap(a, b) {
                 || Math.round(a[k].y) !== Math.round(pb.y)) {
             return false;
         }
+    }
+    return true;
+}
+
+function sameSnap(a, b) {
+    if (!samePos(a.pos, b.pos)) return false;
+    // Extras nur vergleichen, wenn beide Schritte welche tragen und ein
+    // Vergleicher da ist; sonst zaehlt nur die Position (Rueckwaertskompat).
+    if (extrasApi && a.ex != null && b.ex != null) {
+        return extrasApi.equal(a.ex, b.ex);
     }
     return true;
 }
@@ -66,10 +96,18 @@ function schedulePersist(cy) {
 function apply(cy, snap) {
     cy.batch(function() {
         cy.nodes().forEach(function(n) {
-            const p = snap[String(n.id())];
+            const p = snap.pos[String(n.id())];
             if (p) n.position({ x: p.x, y: p.y });
         });
     });
+    // Extras differenzbasiert angleichen (Pins/Notizen/Links). apply fasst nur
+    // an, was sich wirklich aendert, und speichert nur das — ein reines
+    // Positions-Undo (ex unveraendert) loest hier also keinen Pin-/Notiz-/
+    // Link-Schreibvorgang aus.
+    if (extrasApi && snap.ex != null) {
+        try { extrasApi.apply(cy, snap.ex); }
+        catch (e) { /* ein Extra-Fehler darf das Positions-Undo nicht kippen */ }
+    }
     schedulePersist(cy);
 }
 
@@ -93,10 +131,16 @@ function pushUndo(snap) {
     notify();
 }
 
-/** Callbacks setzen (nur die uebergebenen Schluessel); kein Reset. */
+/**
+ * Callbacks setzen (nur die uebergebenen Schluessel); kein Reset.
+ *   persist   (cy)      -> speichert die angewandte Anordnung (focus-geschuetzt)
+ *   onChange  (u, r)    -> meldet (canUndo, canRedo) an die Buttons
+ *   extras    {read,apply,equal} -> Pins/Notizen/Links (optional, s. Dateikopf)
+ */
 export function configureLayoutHistory(opts) {
     if (opts && 'persist' in opts) persistFn = opts.persist;
     if (opts && 'onChange' in opts) onChangeFn = opts.onChange;
+    if (opts && 'extras' in opts) extrasApi = opts.extras;
     notify();
 }
 

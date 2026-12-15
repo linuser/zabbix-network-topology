@@ -13,11 +13,20 @@ use Modules\NetworkTopology\Topology\ExpectedLinks;
 use Modules\NetworkTopology\Topology\HopScope;
 use Modules\NetworkTopology\Topology\ManualLinks;
 use Modules\NetworkTopology\Topology\NodeBuilder;
+use Modules\NetworkTopology\Topology\StructuralKpi;
+use Modules\NetworkTopology\Topology\OspfNeighborParser;
+use Modules\NetworkTopology\Topology\OspfEdgeBuilder;
+use Modules\NetworkTopology\Topology\BgpPeerParser;
+use Modules\NetworkTopology\Topology\BgpEdgeBuilder;
 use Modules\NetworkTopology\Topology\PortNameParser;
 use Modules\NetworkTopology\Topology\ProblemLoader;
 use Modules\NetworkTopology\Topology\SlaResolver;
 use Modules\NetworkTopology\Topology\VlanParser;
 use Modules\NetworkTopology\Topology\TopoDiff;
+use Modules\NetworkTopology\Topology\FdbParser;
+use Modules\NetworkTopology\Topology\FdbAdjacency;
+use Modules\NetworkTopology\Topology\ArpParser;
+use Modules\NetworkTopology\Topology\IpAdjacency;
 use CControllerResponseFatal;
 use API;
 use Manager;
@@ -155,7 +164,7 @@ class NetworkTopologyData extends NetworkTopologyController {
      *     sonst ist er beim Miss schon weg und der Stale-Pfad greift nie; 5 min
      *     decken auch einen langen (pathologischen) Kaltbau ab. Das RECHTE-
      *     Veraltungsfenster, das ein laengerer Snapshot gegenueber dem 60-s-Cache
-     *     aufrisse, schliesst die host.get-Nachpruefung in snapshotHostsStillVisible()
+     *     aufrisse, schliesst die host.get-Nachpruefung in cachedHostsStillVisible()
      *     beim Ausliefern — nicht die TTL (#35-Review).
      *   REBUILD_WAIT_*   — ganz kalt (noch kein Snapshot): so lange auf den
      *     frischen Cache des Builders warten, bevor man doch selbst baut. Kurz
@@ -166,6 +175,13 @@ class NetworkTopologyData extends NetworkTopologyController {
     private const SNAPSHOT_TTL       = 300;
     private const REBUILD_WAIT_TRIES = 10;
     private const REBUILD_WAIT_US    = 300000;   // 0,3 s × 10 = bis 3 s
+
+    // Deckel fuer den opt-in Topologie-Snapshot (&snapshot=1), der in ein
+    // Text-History-Item wandert. Kompaktform + gzip halten das klein (grobe
+    // Messung ~4 B/Kante gzip), aber ein Text-Wert hat eine Grenze — darum ein
+    // harter Deckel mit Trunkierungs-Flag statt stillem Abschneiden. 4000 Kanten
+    // deckt jedes reale Netz, das wir gemessen haben (nt-last: ~3000 Hosts).
+    private const MAX_SNAPSHOT_EDGES = 4000;
 
     /**
      * Zeitfenster fuer den schnellen Weg in fetchLastValues(), in Sekunden.
@@ -327,6 +343,12 @@ class NetworkTopologyData extends NetworkTopologyController {
      */
     private const EDGE_GRAPH_TTL = 60;
 
+    // Ab wann ein Proxy als "nicht erreichbar" (blinder Fleck) gilt: lastaccess
+    // aelter als dieses Fenster. Online-Proxys melden im Sekundentakt; die
+    // Grenze ist bewusst grosszuegig (10 min), damit ein kurz verzoegerter
+    // Proxy keinen falschen blinden Fleck ausloest. (Proxy-Perspektive, #2.)
+    private const PROXY_STALE_SECONDS = 600;
+
     protected function init(): void {
         $this->disableCsrfValidation();
     }
@@ -342,6 +364,10 @@ class NetworkTopologyData extends NetworkTopologyController {
             // Nur die Widgets setzen das. Siehe respondData(): sie haben keinen
             // View-Controller und kommen sonst nie an manuelle Verbindungen.
             'manual_links' => 'in 0,1',
+            // Opt-in: der Historie-Sender (topo-change-sender.sh) fordert damit
+            // einen kompakten Voll-Snapshot in der Antwort an. UI-Sessions
+            // setzen es nie — so bleibt die normale Antwort unveraendert.
+            'snapshot'     => 'in 0,1',
         ]);
         if (!$ret) $this->setResponse(new CControllerResponseFatal());
         return $ret;
@@ -417,8 +443,22 @@ class NetworkTopologyData extends NetworkTopologyController {
         //                   Eintrag, muessen aber verschieden warnen.
         $cached = NtCache::get('data_payload', $cache_parts);
         if (is_array($cached)) {
-            $this->respondData($cached, $cache_parts, $requested_groups, count($groupids), $_t0, true, $scope_info);
-            return;
+            // RECHTE-NACHPRUEFUNG auch hier (Review 5.6.40, P1-d). Der Key
+            // traegt nur Rolle+Typ (permSig), nicht die effektiven Hostgruppen-
+            // Rechte — die zu ermitteln IST der teure Fetch. Verliert ein User
+            // Gruppenzugriff bei gleicher Rolle/Typ, bliebe der Key gleich und
+            // dieser 60-s-Treffer zeigte ihm bis TTL eine Karte mit jetzt
+            // unsichtbaren Hosts. Der laenger lebende Stale-Snapshot prueft das
+            // schon; der regulaere Treffer tat es NICHT — das war das eigentlich
+            // immer offene Fenster. Dieselbe billige Gegenpruefung auf beiden
+            // Pfaden (ein host.get nur auf die Knoten-Hostids, als AKTUELLER
+            // User). Bei nachweislich entzogener Sicht den Payload VERWERFEN und
+            // unten frisch (rechtegefiltert) neu bauen.
+            if ($this->cachedHostsStillVisible($cached)) {
+                $this->respondData($cached, $cache_parts, $requested_groups, count($groupids), $_t0, true, $scope_info);
+                return;
+            }
+            // Sicht nicht bestaetigt -> Treffer fallen lassen, regulaer neu bauen.
         }
 
         // #35 Kaltaufbau-Schutz (Single-Flight + Stale-While-Rebuild).
@@ -441,7 +481,7 @@ class NetworkTopologyData extends NetworkTopologyController {
             // korrekt rechtegefiltert baut. Schliesst das Fenster, das der
             // laenger lebende Snapshot sonst gegenueber dem 60-s-Response-Cache
             // aufriss.
-            if (is_array($snapshot) && $this->snapshotHostsStillVisible($snapshot)) {
+            if (is_array($snapshot) && $this->cachedHostsStillVisible($snapshot)) {
                 // Letzter guter Stand (hoechstens SNAPSHOT_TTL alt). respondData
                 // behandelt ihn wie einen Cache-Treffer — derselbe Pfad, den der
                 // 60-s-Cache oben nimmt, inklusive topo_changes-Diff.
@@ -476,6 +516,56 @@ class NetworkTopologyData extends NetworkTopologyController {
             }
         }
 
+        // Graph bauen (Hosts → Items → Kanten → Knoten). Genau DIESELBE
+        // Assemblierung nutzt die Topologie-API (NetworkTopologyApi) — eine
+        // Quelle, keine Divergenz. Nur der Scope unterscheidet die Modi.
+        $scope = $host_mode ? ['hostids' => $scope_hostids] : ['groupids' => $groupids];
+        $core  = $this->assembleTopology($scope);
+        if ($core === null) {
+            // Kein sichtbarer/monitorter Host im Scope — Single-Flight-Sperre
+            // freigeben (sonst laeuft sie erst nach REBUILD_LOCK_TTL ab) und
+            // dieselbe leere Antwort wie bei leerer Auswahl liefern.
+            if ($rebuild_lock) {
+                NtCache::unlock('data_rebuild', $cache_parts);
+            }
+            $this->jsonResponse(['nodes' => [], 'edges' => []]);
+            return;
+        }
+
+        NtCache::set('data_payload', $cache_parts, $core, self::CACHE_TTL);
+        // #35: denselben Stand zusaetzlich als "letzter guter Snapshot" ablegen
+        // (laenger als der 60-s-Cache), damit wartende Requests ihn waehrend des
+        // naechsten Kaltaufbaus bekommen, statt selbst teuer zu bauen. Danach die
+        // Single-Flight-Sperre freigeben — nur wenn wir sie halten (ein
+        // Wartefenster-Ueberlauf baut ohne Sperre, siehe oben).
+        NtCache::set('data_snapshot', $cache_parts, $core, self::SNAPSHOT_TTL);
+        if ($rebuild_lock) {
+            NtCache::unlock('data_rebuild', $cache_parts);
+        }
+
+        $this->respondData($core, $cache_parts, $requested_groups, count($groupids), $_t0, false, $scope_info);
+    }
+
+    /**
+     * Baut den teuren Graphen (Hosts → Items → Metriken → LLDP/Hosting-
+     * Kanten → Knoten → Health/Expected/VLAN) und gibt den Cache-Kern $core
+     * zurueck, oder null, wenn der Scope keine sichtbaren/monitorten Hosts hat.
+     *
+     * Aus doAction() herausgezogen, damit die externe JSON-Schnittstelle
+     * (NetworkTopologyApi, die diese Klasse erweitert) EXAKT denselben Builder
+     * nutzt — eine Quelle, keine Divergenz zwischen UI und API. Der Cache-/
+     * Single-Flight-/Baseline-Mantel bleibt bewusst in doAction(): er ist
+     * UI-spezifisch, die reine Graph-Assemblierung nicht.
+     *
+     * $scope ist genau EIN API::Host()->get-Selektor: ['hostids'=>…] (Host+Hops
+     * ODER die API) oder ['groupids'=>…] (Gruppen-Auswahl der UI). Alle anderen
+     * Query-Felder (output/select*) stehen hier zentral — divergieren sie, sehen
+     * UI und API verschiedene Daten.
+     *
+     * @param array $scope ['hostids'=>int[]] oder ['groupids'=>int[]]
+     * @return array|null  $core oder null bei leerem Scope
+     */
+    protected function assembleTopology(array $scope): ?array {
         // ── 1. HOSTS ──────────────────────────────────────────────────────
         // proxyid + proxy_groupid sind seit Zabbix 7.0 verfügbar (in 6.x hieß
         // proxyid noch "proxy_hostid"). Bei Verwendung in älteren Versionen
@@ -505,24 +595,13 @@ class NetworkTopologyData extends NetworkTopologyController {
             'monitored_hosts'       => true,
             'preservekeys'          => true
         ];
-        // The only fork between the two modes: which hosts feed the pipeline.
-        if ($host_mode) {
-            $host_query['hostids'] = $scope_hostids;
-        } else {
-            $host_query['groupids'] = $groupids;
-        }
+        $host_query += $scope;
         $hosts = API::Host()->get($host_query);
 
         if (!$hosts) {
-            // #35: die Single-Flight-Sperre vor dem Verlassen freigeben, sonst
-            // laeuft sie erst nach REBUILD_LOCK_TTL ab und wartende Requests
-            // bekaemen bis dahin nur den (hier leeren) Stand.
-            if ($rebuild_lock) {
-                NtCache::unlock('data_rebuild', $cache_parts);
-            }
-            $this->jsonResponse(['nodes' => [], 'edges' => []]);
-            return;
+            return null;
         }
+
         $hostids = array_keys($hosts);
 
         // hostid → ['Group A', 'Group B', ...] aus dem schon geholten Host.get
@@ -989,6 +1068,331 @@ class NetworkTopologyData extends NetworkTopologyController {
             $edges = array_merge($edges, self::parentEdges($hosts, $host_parent));
         }
 
+        // ── 5c. FDB-ABGELEITETE NACHBARSCHAFT (nur wo LLDP/CDP schweigt) ───
+        // Zwei ueberwachte Switches koennen direkt verkabelt sein, ohne dass
+        // einer LLDP/CDP spricht — oder mit einem UNMANAGED Switch dazwischen,
+        // den wir ohnehin nicht sehen. Die Forwarding-Database verraet das:
+        // steht Switch A's EIGEN-MAC (nt.self.*) in B's FDB ALLEIN auf einem
+        // Port, und B's in A's ebenso, ist das ein Punkt-zu-Punkt-Link.
+        // Endgeraete-MACs sieht FdbAdjacency gar nicht an — daher kein FDB-
+        // Laerm. Die Kanten tragen src:['fdb'] + _type 'fdb', sind beidseitig
+        // bestaetigt und erscheinen im Client nur mit aktivem Toggle
+        // (gestrichelt). Opt-in: die nt.fdb.*-walk[]-Items legt der Betreiber je
+        // Switch an; fehlen sie, greift die API-Suche leer und es entsteht
+        // nichts. Direkt nach LLDP/uplink/parent, damit $edges die schon
+        // abgedeckten Paare traegt und FdbAdjacency sie nicht verdoppelt.
+        $fdb_inferred = 0;
+        if ($hosts) {
+            // Key -> Rolle, Quelle ist NetworkTopologyFdbSearch::FDB_KEYS.
+            $fdb_keys = [
+                'nt.fdb.dot1d'    => 'dot1d',
+                'nt.fdb.dot1q'    => 'dot1q',
+                'nt.fdb.baseport' => 'baseport',
+                'nt.fdb.ifname'   => 'ifname',
+            ];
+            $fdb_items = API::Item()->get([
+                'output'      => ['hostid', 'key_', 'lastvalue', 'lastclock', 'delay'],
+                'hostids'     => array_keys($hosts),
+                'search'      => ['key_' => array_keys($fdb_keys)],
+                'searchByAny' => true,
+                'monitored'   => true,
+            ]);
+            if (is_array($fdb_items) && $fdb_items) {
+                $fdb_byHost = [];
+                $fdb_poll   = 0;   // groesstes geparstes Pollintervall der Walks
+                foreach ($fdb_items as $it) {
+                    $kind = $fdb_keys[$it['key_']] ?? null;
+                    if ($kind === null) {
+                        continue;
+                    }
+                    $hid = (string) $it['hostid'];
+                    $fdb_byHost[$hid][$kind] = (string) ($it['lastvalue'] ?? '');
+                    // Frische NUR aus den SICHTUNGS-Walks (dot1d/dot1q), nicht aus
+                    // den Hilfstabellen baseport/ifname (Review 5.6.40, P2-c).
+                    // baseport/ifname sind Portnamen-Lookups, keine MAC-Sichtungen.
+                    // Floss ihr lastclock in ts, gab eine frisch aktualisierte
+                    // Portnamensliste einer ALTEN MAC-Sichtung einen jungen
+                    // Zeitstempel — die Kante sah frischer aus als die Messung,
+                    // auf der sie beruht.
+                    if ($kind === 'dot1d' || $kind === 'dot1q') {
+                        $fdb_byHost[$hid]['ts'] = max((int) ($fdb_byHost[$hid]['ts'] ?? 0),
+                                                      (int) ($it['lastclock'] ?? 0));
+                        // Pollintervall der Sichtungs-Walks fuers Altersfenster
+                        // (unten). Nur die einfachen delay-Formen; Makros/flexible
+                        // Intervalle -> null -> Default.
+                        $pi = FdbParser::pollIntervalSeconds((string) ($it['delay'] ?? ''));
+                        if ($pi !== null) {
+                            $fdb_poll = max($fdb_poll, $pi);
+                        }
+                    }
+                }
+                // Altersfenster fuer den "beidseitig"-Status (P2-c): zwei
+                // verpasste Polls gelten als veraltet. Boden 600 s (kein
+                // Sekundentakt soll eine Bestaetigung sofort killen), Default
+                // 1800 s Poll, wenn kein delay parsebar war. An das tatsaechliche
+                // Intervall gekoppelt, nicht geraten.
+                $fdb_poll_eff = $fdb_poll > 0 ? $fdb_poll : 1800;
+                $fdb_max_age  = max(2 * $fdb_poll_eff, 600);
+                $existing_pairs = [];
+                foreach ($edges as $e) {
+                    $existing_pairs[FdbAdjacency::pair(
+                        (string) $e['from'], (string) $e['to'])] = true;
+                }
+                $fdb_adj = FdbAdjacency::build(
+                    $metrics['host_self_mac'] ?? [],
+                    FdbParser::parseHostMap($fdb_byHost),
+                    $existing_pairs, time(), $fdb_max_age);
+                foreach ($fdb_adj['edges'] as $fe) {
+                    $a = (string) $fe['from'];
+                    $b = (string) $fe['to'];
+                    // Nur zwischen sichtbaren Hosts (Rechte/Scope), wie LLDP.
+                    if (!isset($hosts[$a]) || !isset($hosts[$b])) {
+                        continue;
+                    }
+                    // 'confirmed' nur bei beidseitiger Bestaetigung — einseitige
+                    // Kanten sind genau NICHT beidseitig bestaetigt, und das
+                    // Kanten-Panel soll das ehrlich zeigen (kein gruenes Haekchen).
+                    $mutual = ($fe['confidence'] ?? '') === 'fdb-mutual';
+                    // Echter Melder aus FdbAdjacency (der Beobachter), NICHT das
+                    // sortierte from (Review 5.6.40, P2-c). from/to sind hier
+                    // sortiert ($lo/$hi); der einseitige Melder kann $hi sein.
+                    $fdb_reporter = (string) ($fe['reporter'] ?? $a);
+                    $edges[] = [
+                        'id'           => 'fdb_' . $a . '_' . $b,
+                        'from'         => $a,
+                        'to'           => $b,
+                        'src'          => ['fdb'],
+                        'ports'        => $fe['ports'],
+                        'port_metrics' => [],
+                        'reporters'    => $mutual ? [$a => true, $b => true] : [$fdb_reporter => true],
+                        'reporter'     => $fdb_reporter,
+                        'confirmed'    => $mutual,
+                        '_type'        => 'fdb',
+                        'confidence'   => (string) ($fe['confidence'] ?? 'fdb-one-sided'),
+                        'fdb_ts'       => (int) $fe['ts'],
+                        // Gegen-Messzeit (P2-c): bei beidseitiger Evidenz die
+                        // aeltere der beiden Sichtungen, sonst 0. Fuer eine
+                        // ehrliche "Gegenseite zuletzt gesehen"-Anzeige.
+                        'fdb_ts_peer'  => (int) ($fe['ts_peer'] ?? 0),
+                    ];
+                    $fdb_inferred++;
+                }
+            }
+        }
+
+        // ── 5c2. OSPF-NACHBARSCHAFT (Layer 3, wo LLDP/CDP schweigt) ───────
+        // Ueber Firewalls, VPN-Tunnel und zwischen Standorten gibt es keine
+        // L2-Adjazenz zu lesen — fuer OSPF-Router aber eine L3-Nachbarschaft.
+        // Nur VOLL adjazente Nachbarn (state full), aufgeloest ueber die
+        // Router-ID (primaer) bzw. Interface-IP (Fallback) auf einen SICHTBAREN
+        // Host; ferne Peers (ISP/Tunnelende) bleiben vorerst ungezeichnet, aber
+        // gezaehlt. Kanten src:['ospf'], _type 'ospf' — Toggle im Client, aus den
+        // physischen Analysen heraus (TopoDiff::physicalOnly), wie FDB. Opt-in:
+        // die nt.ospf.*-Items legt der Betreiber je Router an. Nach dem FDB-Block,
+        // damit $edges die schon gedeckten Paare traegt (kein Doppelzeichnen).
+        $ospf_inferred   = 0;
+        $ospf_unresolved = 0;
+        $ospf_far_peers  = [];
+        if ($hosts) {
+            $ospf_keys = [
+                'nt.ospf.nbr.state' => 'state',
+                'nt.ospf.nbr.rtrid' => 'rtrid',
+                'nt.ospf.routerid'  => 'routerid',
+            ];
+            $ospf_items = API::Item()->get([
+                'output'      => ['hostid', 'key_', 'lastvalue'],
+                'hostids'     => array_keys($hosts),
+                'search'      => ['key_' => array_keys($ospf_keys)],
+                'searchByAny' => true,
+                'monitored'   => true,
+            ]);
+            if (is_array($ospf_items) && $ospf_items) {
+                $ospf_byHost = [];
+                foreach ($ospf_items as $it) {
+                    $kind = $ospf_keys[$it['key_']] ?? null;
+                    if ($kind === null) {
+                        continue;
+                    }
+                    $ospf_byHost[(string) $it['hostid']][$kind] = (string) ($it['lastvalue'] ?? '');
+                }
+                // Router-ID -> Host (primaere, stabile Aufloesung, wie LLDP-Chassis).
+                $ospf_rid2host = [];
+                foreach ($ospf_byHost as $hid => $w) {
+                    $rid = trim((string) ($w['routerid'] ?? ''));
+                    if ($rid !== '') {
+                        $ospf_rid2host[$rid] = (string) $hid;
+                    }
+                }
+                // Interface-IP -> Host (Fallback). Alle Interface-IPs, erster gewinnt.
+                $ospf_ip2host = [];
+                foreach ($hosts as $hid => $h) {
+                    foreach (($h['interfaces'] ?? []) as $iface) {
+                        $ip = trim((string) ($iface['ip'] ?? ''));
+                        if ($ip !== '' && !isset($ospf_ip2host[$ip])) {
+                            $ospf_ip2host[$ip] = (string) $hid;
+                        }
+                    }
+                }
+                // Nachbar-Records je Host aus den beiden Walks.
+                $ospf_nbrs = [];
+                foreach ($ospf_byHost as $hid => $w) {
+                    $recs = OspfNeighborParser::parse(
+                        (string) $hid,
+                        (string) ($w['state'] ?? ''),
+                        (string) ($w['rtrid'] ?? ''),
+                        (string) ($w['routerid'] ?? ''));
+                    if ($recs) {
+                        $ospf_nbrs[(string) $hid] = $recs;
+                    }
+                }
+                // Schon gedeckte Paare (LLDP/CDP/uplink/parent/FDB) nicht verdoppeln.
+                $ospf_existing = [];
+                foreach ($edges as $e) {
+                    $ospf_existing[FdbAdjacency::pair((string) $e['from'], (string) $e['to'])] = true;
+                }
+                $ospf_out = OspfEdgeBuilder::build(
+                    $ospf_nbrs, $ospf_rid2host, $ospf_ip2host, $ospf_existing, $hosts);
+                foreach ($ospf_out['edges'] as $oe) {
+                    $oe['port_metrics'] = [];
+                    $edges[] = $oe;
+                }
+                $ospf_inferred   = $ospf_out['inferred'];
+                $ospf_unresolved = $ospf_out['unresolved'];
+                $ospf_far_peers  = $ospf_out['far_peers'];
+            }
+        }
+
+        // ── 5c3. BGP-NACHBARSCHAFT (Layer 3, die Raender der Routing-Welt) ──
+        // Der Zwilling von 5c2: wo OSPF das Innere einer Domaene zeichnet,
+        // zeichnet BGP ihre Grenzen — iBGP zwischen eigenen Routern, vor allem
+        // eBGP zum Provider/Peering. Nur ETABLIERTE Sessions (state 6),
+        // aufgeloest ueber Router-ID (primaer) bzw. Peer-IP (Fallback). Ferne
+        // Peers (fremdes AS, ISP) werden als Geister mit AS-Nummer gezeichnet.
+        // Kanten src:['bgp'], _type 'bgp' — Toggle, aus den physischen Analysen
+        // heraus. Nach dem OSPF-Block, damit $edges die dort gedeckten Paare
+        // traegt (kein Doppelzeichnen L3-gegen-L3).
+        $bgp_inferred   = 0;
+        $bgp_unresolved = 0;
+        $bgp_far_peers  = [];
+        if ($hosts) {
+            $bgp_keys = [
+                'nt.bgp.peer.state'    => 'state',
+                'nt.bgp.peer.remoteas' => 'remoteas',
+                'nt.bgp.peer.rtrid'    => 'rtrid',
+                'nt.bgp.routerid'      => 'routerid',
+            ];
+            $bgp_items = API::Item()->get([
+                'output'      => ['hostid', 'key_', 'lastvalue'],
+                'hostids'     => array_keys($hosts),
+                'search'      => ['key_' => array_keys($bgp_keys)],
+                'searchByAny' => true,
+                'monitored'   => true,
+            ]);
+            if (is_array($bgp_items) && $bgp_items) {
+                $bgp_byHost = [];
+                foreach ($bgp_items as $it) {
+                    $kind = $bgp_keys[$it['key_']] ?? null;
+                    if ($kind === null) {
+                        continue;
+                    }
+                    $bgp_byHost[(string) $it['hostid']][$kind] = (string) ($it['lastvalue'] ?? '');
+                }
+                // BGP-Router-ID -> Host (primaere, stabile Aufloesung).
+                $bgp_rid2host = [];
+                foreach ($bgp_byHost as $hid => $w) {
+                    $rid = trim((string) ($w['routerid'] ?? ''));
+                    if ($rid !== '') {
+                        $bgp_rid2host[$rid] = (string) $hid;
+                    }
+                }
+                // Interface-IP -> Host (Fallback). Erster gewinnt.
+                $bgp_ip2host = [];
+                foreach ($hosts as $hid => $h) {
+                    foreach (($h['interfaces'] ?? []) as $iface) {
+                        $ip = trim((string) ($iface['ip'] ?? ''));
+                        if ($ip !== '' && !isset($bgp_ip2host[$ip])) {
+                            $bgp_ip2host[$ip] = (string) $hid;
+                        }
+                    }
+                }
+                // Peer-Records je Host aus den drei Walks.
+                $bgp_peers = [];
+                foreach ($bgp_byHost as $hid => $w) {
+                    $recs = BgpPeerParser::parse(
+                        (string) $hid,
+                        (string) ($w['state'] ?? ''),
+                        (string) ($w['remoteas'] ?? ''),
+                        (string) ($w['rtrid'] ?? ''),
+                        (string) ($w['routerid'] ?? ''));
+                    if ($recs) {
+                        $bgp_peers[(string) $hid] = $recs;
+                    }
+                }
+                // Schon gedeckte Paare (LLDP/CDP/uplink/parent/FDB/OSPF) nicht verdoppeln.
+                $bgp_existing = [];
+                foreach ($edges as $e) {
+                    $bgp_existing[FdbAdjacency::pair((string) $e['from'], (string) $e['to'])] = true;
+                }
+                $bgp_out = BgpEdgeBuilder::build(
+                    $bgp_peers, $bgp_rid2host, $bgp_ip2host, $bgp_existing, $hosts);
+                foreach ($bgp_out['edges'] as $be) {
+                    $be['port_metrics'] = [];
+                    $edges[] = $be;
+                }
+                $bgp_inferred   = $bgp_out['inferred'];
+                $bgp_unresolved = $bgp_out['unresolved'];
+                $bgp_far_peers  = $bgp_out['far_peers'];
+            }
+        }
+
+        // ── 5c4. IP/ARP-NACHBARSCHAFT (Layer 3, der letzte Rueckfall) ──────
+        // Der Abschluss des §71-Blocks. Wo zwei ueberwachte L3-Geraete auf
+        // demselben Subnetz liegen und KEIN Protokoll laeuft (Firewall, NAS,
+        // Appliance am Gateway), bleibt die ARP-Tabelle das einzige Signal.
+        // ARP ist LAUT — jeder je angesprochene Host steht drin — deshalb
+        // konservativ: eine Kante NUR, wenn die ARP-MAC einem anderen
+        // ueberwachten Host gehoert (Eigen-MAC aus nt.self.*, dieselbe
+        // Besitzer-Logik wie der FDB-Slice). KEINE Geister fuer fremde IPs.
+        // Nach OSPF/BGP, damit $edges alle schon gedeckten Paare traegt; ARP
+        // ist der Rueckfall, nicht die bevorzugte Quelle. Item nt.arp existiert
+        // schon (MAC/FDB-Finder), kein neues Template.
+        $ip_inferred = 0;
+        if ($hosts) {
+            $arp_items = API::Item()->get([
+                'output'      => ['hostid', 'key_', 'lastvalue'],
+                'hostids'     => array_keys($hosts),
+                'search'      => ['key_' => ['nt.arp']],
+                'startSearch' => true,
+                'monitored'   => true,
+            ]);
+            if (is_array($arp_items) && $arp_items) {
+                // Je Host den nt.arp-Walk zu IP->MAC machen. Ein Host kann nur
+                // ein nt.arp-Item haben; der erste gewinnt.
+                $arp_byHost = [];
+                foreach ($arp_items as $it) {
+                    if (($it['key_'] ?? '') !== 'nt.arp') {
+                        continue;               // startSearch faengt nt.arp.* mit — nur den Walk nehmen
+                    }
+                    $hid = (string) $it['hostid'];
+                    if (!isset($arp_byHost[$hid])) {
+                        $arp_byHost[$hid] = ArpParser::parse((string) ($it['lastvalue'] ?? ''));
+                    }
+                }
+                // Schon gedeckte Paare (LLDP/CDP/uplink/parent/FDB/OSPF/BGP) nicht verdoppeln.
+                $ip_existing = [];
+                foreach ($edges as $e) {
+                    $ip_existing[FdbAdjacency::pair((string) $e['from'], (string) $e['to'])] = true;
+                }
+                $ip_out = IpAdjacency::build(
+                    $arp_byHost, $metrics['host_self_mac'] ?? [], $ip_existing, $hosts);
+                foreach ($ip_out['edges'] as $ie) {
+                    $ie['port_metrics'] = [];
+                    $edges[] = $ie;
+                }
+                $ip_inferred = $ip_out['inferred'];
+            }
+        }
+
         // ── 5b. PROXY + PROXY-GROUP LOOKUP ────────────────────────────────
         // Hosts können via Proxy oder Proxy-Group (Zabbix 7+) monitored werden.
         // Wir sammeln die unique Proxy-IDs und Proxy-Group-IDs aus den Hosts
@@ -1004,18 +1408,44 @@ class NetworkTopologyData extends NetworkTopologyController {
         }
         $proxy_names = [];        // proxyid → name
         $pgroup_names = [];       // proxy_groupid → name
+        $proxy_state = [];        // proxyid → {lastaccess, online}
+        $pgroup_state = [];       // proxy_groupid → {online}
         if ($unique_proxyids) {
             // proxy.get gibt es seit Zabbix 7.0; in 6.x hieß es noch nicht so.
             // Bei Versions-Inkompatibilität fängt der try-catch den Fehler ab,
             // damit das Modul nicht komplett abbricht.
             try {
+                // state + lastaccess fuer die Proxy-Perspektive (Mail-Idee #2):
+                // ist der Proxy, der einen Host ueberwacht, selbst offline, dann
+                // ist dieser Host aus Sicht der ZENTRALE ein blinder Fleck —
+                // lokal evtl. gesund, nur der Weg dorthin ist blind. state gibt
+                // es seit Zabbix 7.0 (proxy_rtdata); lastaccess ist der Epoch
+                // des letzten Kontakts. Wir entscheiden "online" am lastaccess-
+                // Alter (eindeutig: online-Proxys melden im Sekundentakt, ein
+                // toter liegt Tage zurueck) — enum-unabhaengig und robust.
                 $proxies = API::Proxy()->get([
-                    'output'   => ['proxyid', 'name'],
+                    'output'   => ['proxyid', 'name', 'state', 'lastaccess'],
                     'proxyids' => array_keys($unique_proxyids),
                     'preservekeys' => true,
                 ]);
+                $now = time();
                 foreach ($proxies as $pid => $p) {
                     $proxy_names[$pid] = $p['name'] ?? '';
+                    $la = (int) ($p['lastaccess'] ?? 0);
+                    // state ist Zabbix' EIGENES Urteil (1 = offline, 2 = online;
+                    // auf 7.0+ verfuegbar). Wir folgen ihm, damit NT nicht der
+                    // Statusanzeige von Zabbix widerspricht — sonst zeigte NT
+                    // bis zu PROXY_STALE_SECONDS "online", waehrend Zabbix den
+                    // Proxy laengst offline nennt. Nur wo state fehlt (aeltere
+                    // Version), faellt es auf das lastaccess-Fenster zurueck.
+                    $st = $p['state'] ?? null;
+                    $online = ($st !== null && $st !== '')
+                        ? ((int) $st === 2)
+                        : ($la > 0 && ($now - $la) <= self::PROXY_STALE_SECONDS);
+                    $proxy_state[$pid] = [
+                        'lastaccess' => $la,
+                        'online'     => $online,
+                    ];
                 }
             } catch (\Throwable $e) {
                 // Silent fail — Proxy-Info bleibt leer
@@ -1023,13 +1453,21 @@ class NetworkTopologyData extends NetworkTopologyController {
         }
         if ($unique_pgids) {
             try {
+                // state seit Zabbix 7.0: eine Proxy-Gruppe ist "online", wenn
+                // genug ihrer Proxys online sind (Failover). Fuer den blinden
+                // Fleck zaehlt genau das — faellt die Gruppe als Ganzes aus,
+                // ist der Standort fuer die Zentrale blind. Enum: 1 = offline,
+                // 2 = online, 3 = recovering (wir werten nur 2 als online).
                 $pgroups = API::ProxyGroup()->get([
-                    'output'        => ['proxy_groupid', 'name'],
+                    'output'        => ['proxy_groupid', 'name', 'state'],
                     'proxy_groupids' => array_keys($unique_pgids),
                     'preservekeys'  => true,
                 ]);
                 foreach ($pgroups as $pgid => $pg) {
                     $pgroup_names[$pgid] = $pg['name'] ?? '';
+                    $pgroup_state[$pgid] = [
+                        'online' => ((int) ($pg['state'] ?? 0)) === 2,
+                    ];
                 }
             } catch (\Throwable $e) {
                 // Silent fail — ProxyGroup-Info bleibt leer
@@ -1058,6 +1496,8 @@ class NetworkTopologyData extends NetworkTopologyController {
                 'group_names'        => $host_group_names,
                 'proxy_names'        => $proxy_names,
                 'pgroup_names'       => $pgroup_names,
+                'proxy_state'        => $proxy_state,
+                'pgroup_state'       => $pgroup_state,
                 'lldp_quality'       => $lldp_quality,
                 'lldp_host_caps'     => $lldp_host_caps,
                 'lldp_speakers'      => $lldp_speakers,
@@ -1172,10 +1612,34 @@ class NetworkTopologyData extends NetworkTopologyController {
         $core = [
             'nodes'          => $nodes,
             'edges'          => $edges,
+            // Wie viele Kanten rein aus der FDB abgeleitet wurden (src:['fdb']).
+            // Diagnose + Grundlage fuer die Client-Zeile/den Toggle.
+            'fdb_inferred'   => $fdb_inferred,
+            // L3/OSPF: Anzahl gezeichneter OSPF-Kanten + nicht aufloesbarer
+            // Nachbarn (ferne Peers ohne ueberwachten Host). Diagnose + Toggle.
+            'ospf_inferred'   => $ospf_inferred,
+            'ospf_unresolved' => $ospf_unresolved,
+            // Ferne OSPF-Peers ohne ueberwachten Host (ISP, Tunnelende): der
+            // Client zeichnet sie als Geister-Fernenden, wenn der OSPF-Toggle an
+            // ist. [ {reporter, rtr_id, ip}, … ].
+            'ospf_far_peers' => $ospf_far_peers,
+            // L3/BGP: wie OSPF — gezeichnete Sessions + unaufgeloeste + ferne
+            // Peers (fremdes AS/ISP), die der Client als Geister zeichnet.
+            'bgp_inferred'   => $bgp_inferred,
+            'bgp_unresolved' => $bgp_unresolved,
+            'bgp_far_peers'  => $bgp_far_peers,
+            // L3/ARP: nur gezeichnete Kanten (ueberwacht-zu-ueberwacht), keine
+            // Geister, kein unresolved-Zaehler — ein unaufgeloester ARP-Eintrag
+            // ist nur ein Endgeraet, kein Peer.
+            'ip_inferred'    => $ip_inferred,
             'lldp_unmatched' => $lldp_unmatched,
             'lldp_quality'   => $lldp_quality_out,
             'expected_links'       => $expected_links,
             'health'         => $health,
+            // Struktur-KPIs fuer Zabbix-Alarme (#1): aktuell die blinden Flecken
+            // der Proxy-Perspektive (Hosts hinter einem offline-Proxy). Der
+            // Sender pusht sie als Trapper-Metrik, damit Zabbix selbst triggert.
+            'kpi'            => StructuralKpi::blindSpots($nodes),
             // SLA-relevante Hosts (Problem haengt an einem Zabbix-Service). Nur
             // die Summe fuer die KPI-Pille; die Zuordnung je Host reist am
             // Knoten mit (sla_relevant/sla_services). Ganzer Block im Cache,
@@ -1186,18 +1650,8 @@ class NetworkTopologyData extends NetworkTopologyController {
             // beim ersten Cache-Treffer, waehrend die gekappte Karte bleibt.
             'edges_truncated' => LldpEdgeBuilder::lastTruncated(),
         ];
-        NtCache::set('data_payload', $cache_parts, $core, self::CACHE_TTL);
-        // #35: denselben Stand zusaetzlich als "letzter guter Snapshot" ablegen
-        // (laenger als der 60-s-Cache), damit wartende Requests ihn waehrend des
-        // naechsten Kaltaufbaus bekommen, statt selbst teuer zu bauen. Danach die
-        // Single-Flight-Sperre freigeben — nur wenn wir sie halten (ein
-        // Wartefenster-Ueberlauf baut ohne Sperre, siehe oben).
-        NtCache::set('data_snapshot', $cache_parts, $core, self::SNAPSHOT_TTL);
-        if ($rebuild_lock) {
-            NtCache::unlock('data_rebuild', $cache_parts);
-        }
 
-        $this->respondData($core, $cache_parts, $requested_groups, count($groupids), $_t0, false, $scope_info);
+        return $core;
     }
 
     /**
@@ -1224,22 +1678,31 @@ class NetworkTopologyData extends NetworkTopologyController {
      *                                holds the capped result.
      */
     /**
-     * #35-Review: sind ALLE echten Hosts eines gecachten Snapshots dem aktuellen
-     * User noch sichtbar? Ein billiger host.get nur auf die Knoten-Hostids (als
-     * dieser User) — viel guenstiger als ein Neubau, laeuft nur auf dem seltenen
-     * Stale-Pfad (paralleler Request waehrend eines Neubaus), nicht auf dem
-     * 60-s-Cache-Treffer. Geister-/Internet-Knoten tragen nicht-numerische IDs
-     * und zaehlen nicht.
+     * Sind ALLE echten Hosts eines gecachten Kerns dem aktuellen User noch
+     * sichtbar? Ein billiger host.get nur auf die Knoten-Hostids (als dieser
+     * User) — viel guenstiger als ein Neubau. Geister-/Internet-Knoten tragen
+     * nicht-numerische IDs und zaehlen nicht.
      *
-     * Nur ein POSITIV festgestellter Verlust haelt den Snapshot zurueck (host.get
-     * lieferte erfolgreich, ein Host fehlt). Ein API-FEHLER dagegen ist KEIN
-     * Rechteentzug: gerade unter Last — der Fall, den der Stale-Serve abdeckt —
-     * liesse ein Durchfall JEDEN wartenden Request selbst bauen, also genau der
-     * #35-Herd/504, den die Single-Flight verhindern soll. Darum bei Fehler/
-     * Anomalie den Snapshot ZULASSEN: nicht schlechter als der 60-s-Response-
-     * Cache, der dieselben user+rollen-gebundenen Daten ohne Pruefung ausliefert.
+     * Laeuft jetzt auf BEIDEN Cache-Pfaden (Review 5.6.40, P1-d): dem seltenen
+     * Stale-Serve (paralleler Request waehrend eines Neubaus, #35) UND dem
+     * regulaeren 60-s-Response-Treffer. Der 60-s-Treffer pruefte frueher GAR
+     * NICHT — das war das eigentlich immer offene Fenster: der Key traegt nur
+     * Rolle+Typ (permSig), nicht die effektiven Hostgruppen-Rechte, also zeigte
+     * ein Rechteentzug bei gleicher Rolle bis zu 60 s lang jetzt unsichtbare
+     * Hosts. Jetzt dieselbe Gegenpruefung auf beiden Pfaden.
+     *
+     * Nur ein POSITIV festgestellter Verlust haelt den Kern zurueck (host.get
+     * lieferte erfolgreich, ein Host fehlt -> false -> der Aufrufer verwirft und
+     * baut rechtegefiltert neu). Ein API-FEHLER dagegen ist KEIN Rechteentzug:
+     * gerade unter Last liesse ein Durchfall JEDEN Request selbst bauen, also
+     * genau der #35-Herd/504, den die Single-Flight verhindern soll. Darum bei
+     * Fehler/Anomalie ZULASSEN (fail-open) — eine bewusste Verfuegbarkeits-
+     * Entscheidung, jetzt einheitlich auf beiden Pfaden statt nur implizit auf
+     * dem ungeprueften 60-s-Treffer. Das Restfenster (derselbe User, dieselbe
+     * Rolle, nur waehrend eines echten API-Ausfalls) ist eng und bewusst in
+     * Kauf genommen; ein Rollen-/Typwechsel oder SCHEMA-Bump raeumt sofort.
      */
-    private function snapshotHostsStillVisible(array $core): bool {
+    private function cachedHostsStillVisible(array $core): bool {
         $ids = [];
         foreach (($core['nodes'] ?? []) as $n) {
             $id = (string) ($n['id'] ?? '');
@@ -1299,9 +1762,35 @@ class NetworkTopologyData extends NetworkTopologyController {
         // removed — 'moved', wenn dasselbe Paar an einem anderen Port haengt.
         // Vorher fiel genau dieser Fall durchs Raster, weil der Schluessel nur
         // aus dem Host-Paar bestand und sich beim Umstecken nicht aendert.
-        $current  = TopoDiff::snapshot($edges, $host_label);
+        // FDB-Kanten sind SCHAETZUNGEN, kein gemessenes Kabel (Review 5.6.40,
+        // P1-a). Sie bleiben in $edges fuer den Response-Payload (die Karte
+        // zeichnet sie per Toggle), gehoeren aber NICHT in den physischen Stand
+        // $current: der speist topo_changes, den Topologie-Sender, die
+        // ageOut-Baseline UND den Historie-Snapshot. Dort wuerde eine gealterte
+        // Schaetzung ein "entferntes Kabel" melden und ein Wechsel FDB->LLDP ein
+        // "Umstecken". Ein Filter, alle vier Verbraucher sauber.
+        $current  = TopoDiff::snapshot(TopoDiff::physicalOnly($edges), $host_label);
         $baseline = NtCache::get('topo_baseline', $cache_parts);
         $base_arr = is_array($baseline) ? $baseline : null;
+
+        // Opt-in Voll-Snapshot fuer die Topologie-Historie. Nur wenn der Sender
+        // ihn anfordert (&snapshot=1) — kein Bloat fuer UI-Sessions. Kompaktform
+        // (Labels einmal je Host, Kante nur Ports/Index) wegen der Groesse des
+        // Text-History-Items; Deckel mit Flag statt stillem Abschneiden. Der
+        // Snapshot enthaelt nur die FUER DIESEN USER sichtbaren Kanten (der Graph
+        // ist aus host.get gebaut) — die Datenschutzpruefe beim Ruecklesen in
+        // NetworkTopologyTopoSnap gilt dann gegen den jeweils anfragenden User.
+        $topo_snapshot = null;
+        if ((int) $this->getInput('snapshot', 0) === 1) {
+            $snap_src   = $current;
+            $snap_trunc = false;
+            if (count($snap_src) > self::MAX_SNAPSHOT_EDGES) {
+                $snap_src   = array_slice($snap_src, 0, self::MAX_SNAPSHOT_EDGES, true);
+                $snap_trunc = true;
+            }
+            $topo_snapshot = TopoDiff::compact($snap_src)
+                + ['t' => time(), 'truncated' => $snap_trunc];
+        }
 
         // Datenschutz (Review #11): die Baseline speichert Hostnamen. Verliert
         // ein User den Zugriff auf einen Host, darf dessen Name nicht ueber den
@@ -1465,8 +1954,26 @@ class NetworkTopologyData extends NetworkTopologyController {
              'sla'            => $core['sla'] ?? ['count' => 0, 'services' => []],
              // Verworfene Kanten. 0 heisst: die Karte ist vollstaendig.
              'edges_truncated' => (int) ($core['edges_truncated'] ?? 0),
+             // Wie viele Kanten rein aus der FDB abgeleitet wurden (src:['fdb']).
+             // Diagnose + Grundlage fuer die Toggle-/Legenden-Anzeige. Die Kanten
+             // selbst stecken schon in 'edges'; das ist nur die Zahl.
+             'fdb_inferred'   => (int) ($core['fdb_inferred'] ?? 0),
+             'ospf_inferred'   => (int) ($core['ospf_inferred'] ?? 0),
+             'ospf_unresolved' => (int) ($core['ospf_unresolved'] ?? 0),
+             'ospf_far_peers'  => $core['ospf_far_peers'] ?? [],
+             'bgp_inferred'    => (int) ($core['bgp_inferred'] ?? 0),
+             'bgp_unresolved'  => (int) ($core['bgp_unresolved'] ?? 0),
+             'bgp_far_peers'   => $core['bgp_far_peers'] ?? [],
+             'ip_inferred'     => (int) ($core['ip_inferred'] ?? 0),
              'topo_changes'   => $topo_changes,
+             // Nur gesetzt, wenn &snapshot=1 angefragt wurde (sonst null) — der
+             // Historie-Sender zieht das und pusht es gzip+base64 an das
+             // Trapper-Item nt.topo.snapshot.
+             'topo_snapshot'  => $topo_snapshot,
              'health'         => $core['health'] ?? [],
+             // Struktur-KPIs (blinde Flecken usw.) — der Sender pusht sie an
+             // Zabbix-Trapper, damit Struktur-Funde alarmierbar werden (#1).
+             'kpi'            => $core['kpi'] ?? ['blind_hosts' => 0, 'blind_sites' => 0],
              // Truncation sichtbar machen (statt still abzuschneiden).
              'truncated'       => $requested_groups > self::MAX_GROUPS,
              'requested_count' => $requested_groups,
@@ -1575,7 +2082,10 @@ class NetworkTopologyData extends NetworkTopologyController {
      *               to this user and cut to MAX_HOP_HOSTS; hostids is empty
      *               if the focus host itself is not visible/monitored.
      */
-    private function hopScope(string $hostid, int $hops): array {
+    // protected (nicht private): die Topologie-API (NetworkTopologyApi, die
+    // diese Klasse erweitert) loest den Scope eines Problem-Hosts ueber genau
+    // dieselbe Nachbarschafts-BFS auf wie der UI-Host+Hops-Modus — eine Quelle.
+    protected function hopScope(string $hostid, int $hops): array {
         $graph = NtCache::get('edge_graph', []);
         if (!is_array($graph) || !isset($graph['edges'], $graph['visible'])) {
             $hosts = API::Host()->get([

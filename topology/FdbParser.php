@@ -203,6 +203,35 @@ final class FdbParser {
     }
 
     /**
+     * Zabbix-Item-`delay` zu Sekunden — nur die EINFACHEN Formen (Review 5.6.40,
+     * P2-c, Altersfenster). Dient dazu, das FDB-Altersfenster an das tatsaechliche
+     * Pollintervall zu koppeln, statt eine feste Zahl zu raten.
+     *
+     * Erkannt: reine Sekunden ("3600") und ein Suffix s/m/h/d ("1h", "30m").
+     * NICHT erkannt (-> null, Aufrufer nimmt einen Default): Makros ("{$X}"),
+     * flexible/geplante Intervalle (enthalten ";"), Leeres. Lieber einen
+     * ehrlichen Default als einen falsch geparsten Wert — die Zahl steuert nur,
+     * ab wann eine Haelfte als veraltet gilt, kein Sicherheits- oder Rechtepfad.
+     */
+    public static function pollIntervalSeconds(string $delay): ?int {
+        $d = trim($delay);
+        // Flexible/geplante Intervalle (mehrere, mit ";") sind nicht eindeutig.
+        if ($d === '' || strpos($d, ';') !== false || strpos($d, '{') !== false) {
+            return null;
+        }
+        if (ctype_digit($d)) {
+            $n = (int) $d;
+            return $n > 0 ? $n : null;
+        }
+        if (preg_match('/^(\d+)([smhd])$/', $d, $m)) {
+            $mult = ['s' => 1, 'm' => 60, 'h' => 3600, 'd' => 86400][$m[2]];
+            $n = (int) $m[1] * $mult;
+            return $n > 0 ? $n : null;
+        }
+        return null;
+    }
+
+    /**
      * Sechs Dezimal-Oktette (0..255) zu aa:bb:cc:dd:ee:ff. Null, wenn ein Oktett
      * ausserhalb liegt.
      *

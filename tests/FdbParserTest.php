@@ -141,6 +141,20 @@ check('numerische hostid: Treffer', count($hitsNum),                    2);
 check('hostid bleibt string',       $hitsNum[0]['hostid'] ?? null,      '10084');
 check('wirklich string, nicht int', is_string($hitsNum[0]['hostid'] ?? null), true);
 
+// ── pollIntervalSeconds: delay -> Sekunden fuers FDB-Altersfenster (P2-c) ────
+// Nur die einfachen Formen; alles Mehrdeutige -> null (Aufrufer nimmt Default).
+check('poll: reine Sekunden',   FdbParser::pollIntervalSeconds('3600'), 3600);
+check('poll: 1h',               FdbParser::pollIntervalSeconds('1h'),   3600);
+check('poll: 30m',              FdbParser::pollIntervalSeconds('30m'),  1800);
+check('poll: 45s',              FdbParser::pollIntervalSeconds('45s'),  45);
+check('poll: 1d',               FdbParser::pollIntervalSeconds('1d'),   86400);
+check('poll: mit Leerzeichen',  FdbParser::pollIntervalSeconds('  2h '), 7200);
+check('poll: Makro -> null',    FdbParser::pollIntervalSeconds('{$FDB.DELAY}'), null);
+check('poll: flexibel -> null', FdbParser::pollIntervalSeconds('1h;wd1-5h9-18'), null);
+check('poll: leer -> null',     FdbParser::pollIntervalSeconds(''),     null);
+check('poll: null bei 0',       FdbParser::pollIntervalSeconds('0'),    null);
+check('poll: Unsinn -> null',   FdbParser::pollIntervalSeconds('abc'),  null);
+
 echo "\n";
 if ($failures > 0) {
     fwrite(STDERR, "✖ {$failures} Fehlschlag(e).\n");

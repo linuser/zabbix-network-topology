@@ -26,6 +26,14 @@ guide.
 | **[UNIFI-SETUP.md](UNIFI-SETUP.md)** | **UniFi gear** — switches, APs and the gateway with their ports and uplink topology, from the UniFi Network API templates. |
 | **[PLAN-SETUP.md](PLAN-SETUP.md)** | The **Plan view** — an aerial photo or floor plan behind the map, devices dragged onto their real physical spot, live status on each. |
 | **[FDB-SETUP.md](FDB-SETUP.md)** | The **MAC/IP finder** — "which switch port is this MAC on?" Four items added to a switch. |
+| **[TOPO-HISTORY-SETUP.md](TOPO-HISTORY-SETUP.md)** | **Topology time-travel** — "how was it wired yesterday, and what changed?" One trapper item + the existing change-sender cron. |
+| **[BLIND-SPOT-SETUP.md](BLIND-SPOT-SETUP.md)** | **Blind-spot alerting** — fire when a whole site goes dark from the central server because its monitoring proxy is offline. One template + the change-sender cron, but the sender must run as a **Super admin** (proxy state is super-admin-only). |
+
+## Working with the map
+
+- **[SHARED-LAYOUT-HANDOFF.md](SHARED-LAYOUT-HANDOFF.md)** — who may edit the map
+  everyone sees, and how a non–Super-Admin's layout becomes the shared map via
+  export → import. No setup; explains the workflow and the permission boundary.
 
 ## Reference
 
