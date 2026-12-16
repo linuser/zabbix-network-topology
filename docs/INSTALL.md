@@ -176,7 +176,7 @@ sudo systemctl reload php8.2-fpm       # use the name you found!
 
 ### 3. Optional: dashboard widgets
 
-Eight separate widget modules (they all consume the main module's data):
+Ten separate widget modules (they all consume the main module's data):
 
 | ZIP | In the dashboard menu | Shows |
 |---|---|---|
@@ -188,16 +188,23 @@ Eight separate widget modules (they all consume the main module's data):
 | `network_topology_faceplate_widget.zip` | **NT Faceplate** | front panel of one switch |
 | `network_topology_plan_widget.zip` | **NT Plan** | the map on a floor-plan / aerial background |
 | `network_topology_wlan_widget.zip` | **NT WLAN** | UniFi access points with radios and client counts |
+| `network_topology_neighbours_widget.zip` | **NT Neighbours** | one host and its directly-cabled neighbours |
+| `network_topology_insights_widget.zip` | **NT Insights** | a current-state tile (nodes, edges, LLDP quality) |
+
+**The easy way:** download the widget ZIPs you want into the **same folder** as `network_topology.zip`, then `sudo ./nt-install.sh install` installs the main module **and** every widget ZIP it finds next to it. Only the ZIPs you downloaded get installed; pass `--no-widgets` to install the main module alone. (`update` picks them up the same way.)
+
+By hand instead:
 
 ```bash
 cd /usr/share/zabbix/ui/modules
-for w in widget health_widget table_widget kpi_widget items_widget faceplate_widget plan_widget wlan_widget; do
+for w in widget health_widget table_widget kpi_widget items_widget faceplate_widget \
+         plan_widget wlan_widget neighbours_widget insights_widget; do
     sudo unzip "/path/network_topology_$w.zip" -d "network_topology_$w"
 done
 sudo chown -R root:root network_topology_*_widget network_topology_widget
 sudo systemctl reload php8.2-fpm      # service name as determined above
 ```
-Then **Scan directory** → set the modules you want to *Enabled* → available in the dashboard editor. The widget ZIPs carry their files **directly**, without a top-level folder — that is why `-d <target>` is required.
+Then **Scan directory** → set the modules you want to *Enabled* → available in the dashboard editor. The widget ZIPs carry their files **directly**, without a top-level folder — that is why `-d <target>` is required when unpacking by hand (and why a plain `unzip` would scatter the files into `modules/` and the widget wouldn't register).
 **Prerequisite:** the main module must be installed + enabled. Version-wise the widgets are no longer the exception: re-tested on **7.0.30** on 2026-09-24, all of them render there.
 
 > **Why not standalone?** The data action `network.topology.data` belongs to the main module, and the topology widget loads Cytoscape.js from `modules/network_topology/assets/js/` — the library ships only once on purpose. Without the main module (or with it disabled) the tiles show an error. So **install and enable the main module first, then the widgets.**
@@ -642,7 +649,7 @@ sudo systemctl reload php8.2-fpm       # gefundenen Namen einsetzen!
 
 ### 3. Optional: Dashboard-Widgets
 
-Acht separate Widget-Module (alle nutzen die Daten des Hauptmoduls):
+Zehn separate Widget-Module (alle nutzen die Daten des Hauptmoduls):
 
 | ZIP | Im Dashboard-Menü | Zeigt |
 |---|---|---|
@@ -654,16 +661,23 @@ Acht separate Widget-Module (alle nutzen die Daten des Hauptmoduls):
 | `network_topology_faceplate_widget.zip` | **NT Faceplate** | Frontansicht eines Switches |
 | `network_topology_plan_widget.zip` | **NT Plan** | die Karte auf Grundriss/Luftbild |
 | `network_topology_wlan_widget.zip` | **NT WLAN** | UniFi-APs mit Funkbändern und Client-Zahl |
+| `network_topology_neighbours_widget.zip` | **NT Neighbours** | ein Host und seine direkt verkabelten Nachbarn |
+| `network_topology_insights_widget.zip` | **NT Insights** | Ist-Stand-Kachel (Knoten, Kanten, LLDP-Güte) |
+
+**Der einfache Weg:** die gewünschten Widget-ZIPs in **dasselbe Verzeichnis** wie `network_topology.zip` legen, dann installiert `sudo ./nt-install.sh install` das Hauptmodul **und** jedes danebenliegende Widget-ZIP. Nur die ZIPs, die du heruntergeladen hast, werden installiert; mit `--no-widgets` bleibt es beim Hauptmodul allein. (`update` nimmt sie genauso mit.)
+
+Von Hand stattdessen:
 
 ```bash
 cd /usr/share/zabbix/ui/modules
-for w in widget health_widget table_widget kpi_widget items_widget faceplate_widget plan_widget wlan_widget; do
+for w in widget health_widget table_widget kpi_widget items_widget faceplate_widget \
+         plan_widget wlan_widget neighbours_widget insights_widget; do
     sudo unzip "/pfad/network_topology_$w.zip" -d "network_topology_$w"
 done
 sudo chown -R root:root network_topology_*_widget network_topology_widget
 sudo systemctl reload php8.2-fpm      # Dienstname wie oben ermittelt
 ```
-Dann **Scan directory** → die gewünschten Module auf *Enabled* → im Dashboard-Editor verfügbar. Die ZIPs enthalten ihre Dateien **direkt**, ohne Oberordner — deshalb ist `-d <ziel>` zwingend.
+Dann **Scan directory** → die gewünschten Module auf *Enabled* → im Dashboard-Editor verfügbar. Die ZIPs enthalten ihre Dateien **direkt**, ohne Oberordner — deshalb ist `-d <ziel>` beim Entpacken von Hand zwingend (ein nacktes `unzip` kippt die Dateien sonst ins `modules/`-Verzeichnis, und das Widget wird nicht registriert).
 **Voraussetzung:** Das Hauptmodul muss installiert + aktiviert sein. Bei der Version sind die Widgets keine Ausnahme mehr: am 2026-09-24 auf **7.0.30** nachgeprüft, dort rendern alle.
 
 > **Warum nicht eigenständig?** Die Daten-Action `network.topology.data` gehört dem Hauptmodul, und das Topologie-Widget lädt Cytoscape.js aus `modules/network_topology/assets/js/` — die Bibliothek liegt bewusst nur einmal im Paket. Ohne (oder mit deaktiviertem) Hauptmodul zeigen die Kacheln eine Fehlermeldung. Deshalb **erst das Hauptmodul installieren und aktivieren, dann die Widgets.**

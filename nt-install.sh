@@ -8,9 +8,16 @@
 #   ./nt-install.sh install [<zip>]       Fresh install from a release ZIP
 #   ./nt-install.sh update  [<zip>]       Update in place (backs up first)
 #   ./nt-install.sh update  --rollback    Restore the pre-update backup
+#   (add  --no-widgets  to install/update to skip the dashboard widgets)
+#
+# install/update ALSO install any dashboard-widget ZIPs found next to the main
+# ZIP (network_topology_*_widget.zip). The widgets are optional and each is its
+# own module, so only the ZIPs you actually downloaded get installed; none found
+# is fine. Pass --no-widgets to install the main module alone.
 #
 # If <zip> is omitted it looks for  ./network_topology.zip  then ~/network_topology.zip
-# The module is ALWAYS installed as  <ui>/modules/network_topology  (the name is mandatory).
+# The module is ALWAYS installed as  <ui>/modules/network_topology  (the name is
+# mandatory); each widget as  <ui>/modules/<its own name>.
 #
 # Requirements: bash, unzip, sudo (or run as root), a Zabbix 7.0 LTS+ frontend (7.0/7.4/8.0).
 # Autodetect override:  ZBX_UI_PATH=/path/to/zabbix/ui  ./nt-install.sh ...
@@ -24,8 +31,11 @@ export PATH="/usr/sbin:/usr/bin:/sbin:/bin${PATH:+:$PATH}"
 
 readonly MODULE="network_topology"
 # Dieses Skript installiert das HAUPTMODUL, und das laeuft auf 7.0 LTS genauso
-# wie auf 7.4. Die Dashboard-Widgets ebenfalls (auf 7.0.30 nachgemessen) — sie
-# werden hier nur nicht mitinstalliert, weil sie eigene Module sind. Vorher
+# wie auf 7.4. Die Dashboard-Widgets ebenfalls (auf 7.0.30 nachgemessen); sie
+# sind eigene Module und werden mitinstalliert, sobald ihre ZIPs neben dem
+# Haupt-ZIP liegen (--no-widgets schaltet das ab). Frueher spielte das Skript
+# nur den Haupt-ZIP ein, und die Widgets blieben liegen — der haeufigste Grund
+# fuer "nach der Installation fehlen die Widgets" (aus dem Feld gemeldet). Vorher
 # stand hier 7.4, und der Check meldete auf einer 7.0-LTS "Modul braucht 7.4+",
 # also eine Warnung vor einer Kombination, die die Dokumentation ausdruecklich
 # empfiehlt. Die alte "Widgets brauchen 7.4"-Notiz war eine Beobachtung mit
@@ -37,6 +47,20 @@ readonly REQUIRED_FILES=(
     "assets/js/dist/nt-bundle.js"
     "assets/js/cytoscape.min.js"
     "assets/js/leaflet/leaflet.js"
+)
+# Die zehn Dashboard-Widgets. Jedes ist ein eigenes Zabbix-Modul mit eigener
+# Version; sein ZIP liegt FLACH (manifest.json direkt an der Wurzel), wird also
+# in ein gleichnamiges Verzeichnis entpackt — genau der -d-Schritt, den frueher
+# nur die INSTALL.md von Hand beschrieb und der prompt uebersprungen wurde (ein
+# nacktes "unzip" kippt die Dateien sonst direkt ins modules/-Verzeichnis, und
+# Zabbix registriert das Widget nicht → "Widgets fehlen nach der Installation").
+# Dieselbe Liste wie der Check unten und wie deploy.sh/release.yml.
+readonly WIDGETS=(
+    network_topology_widget network_topology_health_widget
+    network_topology_table_widget network_topology_kpi_widget
+    network_topology_items_widget network_topology_faceplate_widget
+    network_topology_plan_widget network_topology_wlan_widget
+    network_topology_neighbours_widget network_topology_insights_widget
 )
 
 # ── Ausgabe ──────────────────────────────────────────────────────────────
@@ -204,15 +228,11 @@ cmd_check() {
         [[ -n "$wrong" ]] && warn "unter falschem Namen gefunden: $wrong  → mv nach $MODULE"
     fi
 
-    # Die Widgets sind eigene Module mit EIGENEN Versionsnummern und werden von
-    # diesem Skript nicht mitinstalliert. Beim Aktualisieren bleiben sie deshalb
-    # leicht liegen — hier wenigstens sichtbar machen, was tatsaechlich liegt.
+    # Die Widgets sind eigene Module mit EIGENEN Versionsnummern. install/update
+    # spielen sie mit ein, wenn ihre ZIPs daneben liegen — hier wird sichtbar
+    # gemacht, welche tatsaechlich installiert sind.
     local w wdir wv found_w=0
-    for w in network_topology_widget network_topology_health_widget \
-             network_topology_table_widget network_topology_kpi_widget \
-             network_topology_items_widget network_topology_faceplate_widget \
-             network_topology_plan_widget network_topology_wlan_widget \
-             network_topology_neighbours_widget network_topology_insights_widget; do
+    for w in "${WIDGETS[@]}"; do
         wdir="$UI/modules/$w"
         [[ -d "$wdir" ]] || continue
         found_w=1
@@ -252,6 +272,97 @@ cmd_check() {
     return $rc
 }
 
+# ── Sicherheitsprüfungen für ein Archiv (EINE Quelle für Haupt + Widgets) ──
+# Zip-Slip-Schutz: keine absoluten (/…) oder ../-Pfade im Archiv — unabhaengig
+# von der unzip-Implementierung geprueft (busybox-unzip filtert nicht immer).
+#
+# Die Liste wird ERST vollstaendig eingelesen und DANN geprueft. Vorher stand
+# hier "unzip -Z1 … | grep -qE …" direkt im if, und das konnte FAIL-OPEN
+# gehen: grep -q beendet sich beim ersten Treffer, unzip bekommt SIGPIPE und
+# endet mit 141, und weil oben "set -o pipefail" steht, gilt die Pipeline als
+# fehlgeschlagen — die Bedingung wird falsch, das die() faellt aus, und
+# ausgerechnet das Archiv MIT unsicheren Pfaden waere durchgerutscht.
+# Zusaetzlich der Zip-Bomben-Cap: entpackte Gesamtgroesse VOR dem Extrahieren
+# aus dem Central Directory (unzip -l). Nicht bestimmbar → nur warnen, nicht
+# eine legitime Installation blockieren.
+vet_zip() {
+    local zip="$1" zip_entries unpacked
+    zip_entries=$(unzip -Z1 "$zip" 2>/dev/null) || zip_entries=""
+    if grep -qE '^/|(^|/)\.\.(/|$)' <<<"$zip_entries"; then
+        die "ZIP enthaelt unsichere Pfade (absolut oder ../) — abgebrochen: $zip"
+    fi
+    unpacked=$(unzip -l "$zip" 2>/dev/null | awk 'END {print $1}')
+    if [[ "$unpacked" =~ ^[0-9]+$ ]]; then
+        (( unpacked <= MAX_UNPACKED )) \
+            || die "Archiv entpackt zu gross (${unpacked} > ${MAX_UNPACKED} Bytes) — abgebrochen: $zip"
+    else
+        warn "Archivgroesse nicht bestimmbar (unzip -l) — Zip-Bomben-Cap uebersprungen: $(basename "$zip")"
+    fi
+}
+# Ein entpacktes Stage-Verzeichnis darf nur regulaere Dateien + Verzeichnisse
+# enthalten: keine Symlinks (sonst kopierte cp -a einen aus dem Archiv stammenden
+# Symlink ins Modulverzeichnis) und keine Geraete-/Pipe-/Socket-Dateien.
+vet_stage() {
+    local stage="$1"
+    if [[ -n "$(find "$stage" -type l -print -quit 2>/dev/null)" ]]; then
+        die "ZIP enthaelt Symlinks — abgebrochen (Sicherheit)."
+    fi
+    if [[ -n "$(find "$stage" \( -type b -o -type c -o -type p -o -type s \) -print -quit 2>/dev/null)" ]]; then
+        die "ZIP enthaelt Geraete-/Pipe-/Socket-Dateien — abgebrochen (Sicherheit)."
+    fi
+}
+
+# ── Widgets installieren ───────────────────────────────────────────────────
+# Spielt die Widget-ZIPs ein, die NEBEN dem Haupt-ZIP liegen ($1 = dessen
+# Verzeichnis, absolut). Nur vorhandene werden installiert — wer drei Widgets
+# heruntergeladen hat, bekommt drei; keins gefunden ist in Ordnung (optional).
+# Jedes Widget-ZIP ist flach, kommt also in ein eigenes <modules>/<name>/.
+# Dieselben Sicherheitspruefungen wie beim Hauptmodul (vet_zip/vet_stage).
+install_widgets() {
+    local zipdir="$1" w wzip wstage wsrc wmod wprev n=0
+    echo "→ Dashboard-Widgets (neben $zipdir/)"
+    for w in "${WIDGETS[@]}"; do
+        wzip="$zipdir/$w.zip"
+        [[ -f "$wzip" ]] || continue
+        vet_zip "$wzip"
+        wstage=$(mktemp -d) || die "mktemp fehlgeschlagen — kein beschreibbares TMP?"
+        _CLEAN="$wstage"
+        unzip -q "$wzip" -d "$wstage" || die "unzip fehlgeschlagen: $wzip"
+        vet_stage "$wstage"
+        # Flaches ZIP: manifest.json liegt direkt im Stage. Traegt ein ZIP doch
+        # einen gleichnamigen Oberordner, diesen als Quelle nehmen.
+        if   [[ -f "$wstage/manifest.json" ]];    then wsrc="$wstage"
+        elif [[ -f "$wstage/$w/manifest.json" ]]; then wsrc="$wstage/$w"
+        else warn "uebersprungen (kein manifest.json): $w"; rm -rf "$wstage"; _CLEAN=""; continue; fi
+        wmod="$UI/modules/$w"
+        wprev=""
+        if [[ -d "$wmod" ]]; then wprev="$wmod.prev.$$"; $SUDO mv "$wmod" "$wprev" || die "konnte altes Widget nicht sichern: $w"; fi
+        if $SUDO cp -a "$wsrc" "$wmod"; then
+            $SUDO chown -R root:root "$wmod" 2>/dev/null || true
+            $SUDO find "$wmod" -type d -exec chmod 0755 {} + 2>/dev/null || true
+            $SUDO find "$wmod" -type f -exec chmod 0644 {} + 2>/dev/null || true
+            restore_context "$wmod"
+            [[ -n "$wprev" ]] && $SUDO rm -rf "$wprev"
+            ok "Widget: $w (v$(manifest_version "$wmod/manifest.json" || echo '?'))"
+            n=$((n + 1))
+        else
+            $SUDO rm -rf "$wmod"
+            [[ -n "$wprev" ]] && $SUDO mv "$wprev" "$wmod"
+            die "Kopieren fehlgeschlagen: $w — vorheriger Stand wiederhergestellt."
+        fi
+        rm -rf "$wstage"; _CLEAN=""
+    done
+    if [[ $n -eq 0 ]]; then
+        echo "  ${C_DIM}i${C_RST} keine Widget-ZIPs neben dem Haupt-ZIP (optional) — zum Mitinstallieren network_topology_*_widget.zip daneben legen."
+        return 0
+    fi
+    if [[ -n "$FPM" ]]; then
+        $SUDO systemctl reload "$FPM" 2>/dev/null \
+            || warn "Reload nach Widgets fehlgeschlagen ($FPM) — PHP bitte selbst neu laden."
+    fi
+    echo "  → $n Widget(s) installiert. In der UI: Administration → General → Modules → \"Scan directory\" → aktivieren."
+}
+
 # ── install / update ─────────────────────────────────────────────────────
 do_deploy() {
     local mode="$1" zip="$2" mod src stage prev=""
@@ -270,46 +381,9 @@ do_deploy() {
 
     stage=$(mktemp -d) || die "mktemp fehlgeschlagen — kein beschreibbares TMP?"
     _CLEAN="$stage"
-    # Zip-Slip-Schutz: keine absoluten (/…) oder ../-Pfade im Archiv — unabhaengig
-    # von der unzip-Implementierung geprueft (busybox-unzip filtert nicht immer).
-    #
-    # Die Liste wird ERST vollstaendig eingelesen und DANN geprueft. Vorher stand
-    # hier "unzip -Z1 … | grep -qE …" direkt im if, und das konnte FAIL-OPEN
-    # gehen: grep -q beendet sich beim ersten Treffer, unzip bekommt SIGPIPE und
-    # endet mit 141, und weil oben "set -o pipefail" steht, gilt die Pipeline als
-    # fehlgeschlagen — die Bedingung wird falsch, das die() faellt aus, und
-    # ausgerechnet das Archiv MIT unsicheren Pfaden waere durchgerutscht.
-    # Ob es passiert, haengt davon ab, ob unzip beim Beenden von grep noch
-    # schreibt: bei kleinen Archiven meist nicht, bei grossen schon. Ein Fehler,
-    # der mal auftritt und mal nicht, in einer Sicherheitspruefung.
-    local zip_entries
-    zip_entries=$(unzip -Z1 "$zip" 2>/dev/null) || zip_entries=""
-    if grep -qE '^/|(^|/)\.\.(/|$)' <<<"$zip_entries"; then
-        die "ZIP enthaelt unsichere Pfade (absolut oder ../) — abgebrochen."
-    fi
-    # Zip-Bomben-Schutz: entpackte Gesamtgroesse VOR dem Extrahieren pruefen
-    # (unzip -l liest die deklarierten Groessen aus dem Central Directory). Ist
-    # sie nicht bestimmbar (z.B. busybox-unzip mit anderem Format), nur warnen
-    # statt eine legitime Installation zu blockieren.
-    local unpacked
-    unpacked=$(unzip -l "$zip" 2>/dev/null | awk 'END {print $1}')
-    if [[ "$unpacked" =~ ^[0-9]+$ ]]; then
-        (( unpacked <= MAX_UNPACKED )) \
-            || die "Archiv entpackt zu gross (${unpacked} > ${MAX_UNPACKED} Bytes) — abgebrochen."
-    else
-        warn "Archivgroesse nicht bestimmbar (unzip -l) — Zip-Bomben-Cap uebersprungen."
-    fi
+    vet_zip "$zip"                       # Zip-Slip + Zip-Bomben-Cap (siehe vet_zip)
     unzip -q "$zip" -d "$stage" || die "unzip fehlgeschlagen: $zip"
-    # Keine Symlinks im Modul (ein legitimes Modul hat keine) — verhindert, dass
-    # cp -a einen aus dem Archiv stammenden Symlink ins Modulverzeichnis kopiert.
-    if [[ -n "$(find "$stage" -type l -print -quit 2>/dev/null)" ]]; then
-        die "ZIP enthaelt Symlinks — abgebrochen (Sicherheit)."
-    fi
-    # Keine Spezialdateien (Block-/Char-Devices, Named Pipes, Sockets) — ein
-    # legitimes Frontend-Modul besteht nur aus regulaeren Dateien + Verzeichnissen.
-    if [[ -n "$(find "$stage" \( -type b -o -type c -o -type p -o -type s \) -print -quit 2>/dev/null)" ]]; then
-        die "ZIP enthaelt Geraete-/Pipe-/Socket-Dateien — abgebrochen (Sicherheit)."
-    fi
+    vet_stage "$stage"                   # keine Symlinks/Spezialdateien (siehe vet_stage)
     if   [[ -f "$stage/$MODULE/manifest.json" ]]; then src="$stage/$MODULE"
     elif [[ -f "$stage/manifest.json" ]];         then src="$stage"
     else die "ZIP enthält weder $MODULE/manifest.json noch manifest.json — falsches Archiv?"; fi
@@ -398,6 +472,12 @@ do_deploy() {
         fi
         echo "  Browser: Strg+F5.  Rollback bei Problemen:  $0 update --rollback"
     fi
+
+    # Stage selbst wegraeumen: install_widgets setzt danach $_CLEAN auf seine
+    # eigenen mktemp-Verzeichnisse um, der EXIT-Trap wuerde dieses Stage dann
+    # nicht mehr erwischen. Nach dem cp -a oben wird $stage nicht mehr gebraucht.
+    rm -rf "$stage" 2>/dev/null || true
+    _CLEAN=""
 }
 
 cmd_rollback() {
@@ -415,12 +495,32 @@ cmd_rollback() {
 }
 
 # ── Main ─────────────────────────────────────────────────────────────────
+# --no-widgets an beliebiger Stelle herausfiltern, den Rest als Positionsargumente
+# wiederherstellen. Default: Widgets mitinstallieren. Der "${_args[@]+…}"-Guard
+# haelt die Expansion unter "set -u" auch bei leerem Array harmlos (bash 3.2).
+WANT_WIDGETS=1
+_args=()
+for _a in "$@"; do
+    case "$_a" in
+        --no-widgets) WANT_WIDGETS=0 ;;
+        *) _args+=("$_a") ;;
+    esac
+done
+set -- ${_args[@]+"${_args[@]}"}
+
 case "${1:-}" in
     check)   cmd_check ;;
-    install) zip=$(find_zip "${2:-}") || exit 1; do_deploy install "$zip" ;;
+    install)
+        zip=$(find_zip "${2:-}") || exit 1
+        do_deploy install "$zip"
+        if [[ $WANT_WIDGETS -eq 1 ]]; then install_widgets "$(cd "$(dirname "$zip")" && pwd)"; fi ;;
     update)
         if [[ "${2:-}" == "--rollback" ]]; then cmd_rollback
-        else zip=$(find_zip "${2:-}") || exit 1; do_deploy update "$zip"; fi ;;
-    ""|-h|--help|help) sed -n '3,17p' "$0" | sed 's/^#[[:space:]]\{0,1\}//' ;;
+        else
+            zip=$(find_zip "${2:-}") || exit 1
+            do_deploy update "$zip"
+            if [[ $WANT_WIDGETS -eq 1 ]]; then install_widgets "$(cd "$(dirname "$zip")" && pwd)"; fi
+        fi ;;
+    ""|-h|--help|help) sed -n '3,23p' "$0" | sed 's/^#[[:space:]]\{0,1\}//' ;;
     *) die "Unbekanntes Kommando: ${1:-} (install | update | check)";;
 esac
