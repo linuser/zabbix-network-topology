@@ -7,7 +7,7 @@
 #   ./nt-install.sh check                 Verify environment + an existing install
 #   ./nt-install.sh install [<zip>]       Fresh install from a release ZIP
 #   ./nt-install.sh update  [<zip>]       Update in place (backs up first)
-#   ./nt-install.sh update  --rollback    Restore the pre-update backup
+#   ./nt-install.sh update  --rollback    Restore the pre-update backup (module + widgets)
 #   (add  --no-widgets  to install/update to skip the dashboard widgets)
 #
 # install/update ALSO install any dashboard-widget ZIPs found next to the main
@@ -286,8 +286,17 @@ cmd_check() {
 # aus dem Central Directory (unzip -l). Nicht bestimmbar → nur warnen, nicht
 # eine legitime Installation blockieren.
 vet_zip() {
-    local zip="$1" zip_entries unpacked
+    local zip="$1" zip_entries unpacked count_l
     zip_entries=$(unzip -Z1 "$zip" 2>/dev/null) || zip_entries=""
+    # FAIL-CLOSED: Liefert "unzip -Z1" keine Liste, OBWOHL das Archiv Dateien
+    # enthaelt (busybox-unzip kennt -Z teils nicht), sind die Pfade nicht
+    # pruefbar — und genau busybox-unzip filtert ../ beim Entpacken NICHT selbst.
+    # Dann lieber abbrechen als ungeprueft als root in den Web-Root entpacken.
+    # Dateianzahl aus der ueberall unterstuetzten -l-Fusszeile (Spalte 2).
+    count_l=$(unzip -l "$zip" 2>/dev/null | awk 'END {print $2}')
+    if [[ -z "$zip_entries" && "$count_l" =~ ^[0-9]+$ && "$count_l" -gt 0 ]]; then
+        die "ZIP-Pfade nicht pruefbar ('unzip -Z1' liefert keine Liste, Archiv ist aber nicht leer) — vollstaendiges 'unzip' statt busybox installieren: $zip"
+    fi
     if grep -qE '^/|(^|/)\.\.(/|$)' <<<"$zip_entries"; then
         die "ZIP enthaelt unsichere Pfade (absolut oder ../) — abgebrochen: $zip"
     fi
@@ -319,7 +328,7 @@ vet_stage() {
 # Jedes Widget-ZIP ist flach, kommt also in ein eigenes <modules>/<name>/.
 # Dieselben Sicherheitspruefungen wie beim Hauptmodul (vet_zip/vet_stage).
 install_widgets() {
-    local zipdir="$1" w wzip wstage wsrc wmod wprev n=0
+    local mode="$1" zipdir="$2" w wzip wstage wsrc wmod wprev nv n=0
     echo "→ Dashboard-Widgets (neben $zipdir/)"
     for w in "${WIDGETS[@]}"; do
         wzip="$zipdir/$w.zip"
@@ -342,8 +351,21 @@ install_widgets() {
             $SUDO find "$wmod" -type d -exec chmod 0755 {} + 2>/dev/null || true
             $SUDO find "$wmod" -type f -exec chmod 0644 {} + 2>/dev/null || true
             restore_context "$wmod"
-            [[ -n "$wprev" ]] && $SUDO rm -rf "$wprev"
-            ok "Widget: $w (v$(manifest_version "$wmod/manifest.json" || echo '?'))"
+            # Erfolg: Vorversion → .bak (update, fuer Rollback) oder weg (install).
+            # Sonst rollt "update --rollback" nur das Hauptmodul zurueck und die
+            # Widgets blieben auf der neuen Version → Versions-Mismatch, Widget
+            # ruft Actions, die das zurueckgerollte Modul nicht mehr bedient.
+            if [[ -n "$wprev" ]]; then
+                if [[ "$mode" == "update" ]]; then
+                    $SUDO rm -rf "$wmod.bak"
+                    $SUDO mv "$wprev" "$wmod.bak" \
+                        || warn "Backup-Umbenennung fehlgeschlagen ($w) — alte Version liegt unter: $wprev"
+                else
+                    $SUDO rm -rf "$wprev"
+                fi
+            fi
+            nv=$(manifest_version "$wmod/manifest.json")
+            ok "Widget: $w (v${nv:-?})"
             n=$((n + 1))
         else
             $SUDO rm -rf "$wmod"
@@ -365,7 +387,7 @@ install_widgets() {
 
 # ── install / update ─────────────────────────────────────────────────────
 do_deploy() {
-    local mode="$1" zip="$2" mod src stage prev=""
+    local mode="$1" zip="$2" mod src stage prev="" sv nv
     detect_ui; detect_fpm
     # NICHT mehr abbrechen (Issue #13). Die Dateien zu kopieren ist auch ohne
     # Dienst richtig; nur das Neuladen muss dann von Hand kommen. Vorher starb
@@ -388,7 +410,8 @@ do_deploy() {
     elif [[ -f "$stage/manifest.json" ]];         then src="$stage"
     else die "ZIP enthält weder $MODULE/manifest.json noch manifest.json — falsches Archiv?"; fi
 
-    echo "→ Ziel: $mod  (v$(manifest_version "$src/manifest.json" || echo '?'))"
+    sv=$(manifest_version "$src/manifest.json")
+    echo "→ Ziel: $mod  (v${sv:-?})"
 
     # Sicherer Swap: alte Version beiseite, neue rein, bei Fehler zurück.
     if [[ -d "$mod" ]]; then prev="$mod.prev.$$"; $SUDO mv "$mod" "$prev" || die "konnte alte Version nicht sichern."; fi
@@ -451,7 +474,8 @@ do_deploy() {
     fi
 
     echo
-    echo "${C_OK}✓ $mode fertig${C_RST} — $mod (v$(manifest_version "$mod/manifest.json" || echo '?'))"
+    nv=$(manifest_version "$mod/manifest.json")
+    echo "${C_OK}✓ $mode fertig${C_RST} — $mod (v${nv:-?})"
     if [[ "$mode" == "install" ]]; then
         echo "  Nächster Schritt in der UI: Administration → General → Modules → Scan directory → aktivieren."
     else
@@ -481,7 +505,7 @@ do_deploy() {
 }
 
 cmd_rollback() {
-    local mod tmp
+    local mod tmp w wmod wtmp wn=0
     detect_ui; detect_fpm
     mod="$UI/modules/$MODULE"
     [[ -d "$mod.bak" ]] || die "Kein Backup ($mod.bak) — nichts zum Zurückrollen."
@@ -490,6 +514,21 @@ cmd_rollback() {
     [[ -d "$mod" ]] && { $SUDO mv "$mod" "$tmp" || die "Rollback: Swap fehlgeschlagen."; }
     if $SUDO mv "$mod.bak" "$mod"; then $SUDO rm -rf "$tmp"
     else [[ -d "$tmp" ]] && $SUDO mv "$tmp" "$mod"; die "Rollback fehlgeschlagen."; fi
+
+    # Widgets mitrollen: das letzte "update" hat je Widget ein <widget>.bak
+    # hinterlegt. Das Hauptmodul allein zurueckzurollen liesse die Widgets auf
+    # der neuen Version — sie riefen Actions, die das alte Modul nicht bedient.
+    # Nur vorhandene .bak werden angefasst; --no-widgets-Updates haben keine.
+    for w in "${WIDGETS[@]}"; do
+        wmod="$UI/modules/$w"
+        [[ -d "$wmod.bak" ]] || continue
+        wtmp="$wmod.rollback.$$"
+        [[ -d "$wmod" ]] && { $SUDO mv "$wmod" "$wtmp" || { warn "Widget-Rollback-Swap fehlgeschlagen: $w"; continue; }; }
+        if $SUDO mv "$wmod.bak" "$wmod"; then $SUDO rm -rf "$wtmp"; wn=$((wn + 1))
+        else [[ -d "$wtmp" ]] && $SUDO mv "$wtmp" "$wmod"; warn "Widget-Rollback fehlgeschlagen: $w"; fi
+    done
+    [[ $wn -gt 0 ]] && echo "→ $wn Widget(s) zurückgerollt."
+
     [[ -n "$FPM" ]] && $SUDO systemctl reload "$FPM"
     echo "${C_OK}✓ Rollback fertig${C_RST} — Strg+F5 im Browser."
 }
@@ -513,13 +552,13 @@ case "${1:-}" in
     install)
         zip=$(find_zip "${2:-}") || exit 1
         do_deploy install "$zip"
-        if [[ $WANT_WIDGETS -eq 1 ]]; then install_widgets "$(cd "$(dirname "$zip")" && pwd)"; fi ;;
+        if [[ $WANT_WIDGETS -eq 1 ]]; then install_widgets install "$(cd "$(dirname "$zip")" && pwd)"; fi ;;
     update)
         if [[ "${2:-}" == "--rollback" ]]; then cmd_rollback
         else
             zip=$(find_zip "${2:-}") || exit 1
             do_deploy update "$zip"
-            if [[ $WANT_WIDGETS -eq 1 ]]; then install_widgets "$(cd "$(dirname "$zip")" && pwd)"; fi
+            if [[ $WANT_WIDGETS -eq 1 ]]; then install_widgets update "$(cd "$(dirname "$zip")" && pwd)"; fi
         fi ;;
     ""|-h|--help|help) sed -n '3,23p' "$0" | sed 's/^#[[:space:]]\{0,1\}//' ;;
     *) die "Unbekanntes Kommando: ${1:-} (install | update | check)";;
