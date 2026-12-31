@@ -22,7 +22,8 @@ import { NT_LLDP_KEY, NT_WEATHERMAP_KEY, NT_LINKQUALITY_KEY, NT_GROUP_VIEW_KEY, 
          clearPositions, savePositions, savePinned, clearLinks, defaultLinkScope,
          loadLayout, saveLayout,
          loadNodeSize, saveNodeSize, nextNodeSize, nodeSizeFactor,
-         loadRings, saveRings, loadExpected, saveExpected,
+         loadRings, saveRings, loadExpected, saveExpected, loadGuess, saveGuess,
+         loadConflicts, saveConflicts, loadShadows, saveShadows,
          loadSpof, saveSpof,
          loadResilience, saveResilience,
          loadFailureCompare, saveFailureCompare,
@@ -31,10 +32,14 @@ import { NT_LLDP_KEY, NT_WEATHERMAP_KEY, NT_LINKQUALITY_KEY, NT_GROUP_VIEW_KEY, 
          loadOspf, saveOspf,
          loadBgp, saveBgp,
          loadIp, saveIp,
+         loadVpn, saveVpn,
          loadVlanFilter, saveVlanFilter,
-         loadTapholdMs, saveTapholdMs } from './storage.js';
+         loadTapholdMs, saveTapholdMs, saveRefreshOn,
+         loadStatsBar, saveStatsBar,
+         loadHideUnlinked, saveHideUnlinked } from './storage.js';
+import { arrangeUnlinked, unlinkedCount } from './unlinked-nodes.js';
 import { buildCytoscapeStyle } from './render-tech-style.js';
-import { refreshKpi } from './kpi.js';
+import { refreshKpi, applyStatsBar } from './kpi.js';
 import { applyRings, clearRings } from './rings.js';
 import { applySpof, clearSpof } from './spof.js';
 import { applyResilience, clearResilience } from './resilience.js';
@@ -42,6 +47,9 @@ import { showFailureCompare, clearFailureCompare } from './failure-compare.js';
 import { applyProxyView, clearProxyView } from './proxy-view.js';
 import { refreshDetail } from './detail-panel.js';
 import { applyExpected, clearExpected } from './expected-links.js';
+import { applyGuess, clearGuess } from './guess-links.js';
+import { applyConflicts, clearConflicts } from './conflict-layer.js';
+import { applyShadows, clearShadows } from './transit-shadow.js';
 import { collectVlans, applyVlanFilter, clearVlanFilter } from './vlan-filter.js';
 import { resetHighlight } from './highlight.js';
 import { isPathActive, getPathStart, clearPathState } from './path-highlight.js';
@@ -51,6 +59,7 @@ import { setWeathermapMode, setLinkQualityMode, applyTrafficHeatmap } from './tr
 import { refreshBottomLegend } from './legend.js';
 import { refreshLabel } from './utils.js';
 import { openColorScalesPanel } from './color-scales-ui.js';
+import { openSetupWizard } from './setup-wizard.js';
 import { portLabelsOn, setPortLabels, applyPortLabels } from './port-labels.js';
 import { allLinksOn, setAllLinks, applyBundleView } from './parallel-links.js';
 import { collapseLeaves, expandLeaves, isCollapsed, collapseLabel,
@@ -774,11 +783,16 @@ export function setupToolbar(cy, wrap, nodes, groupNames, isDark, useLayout) {
     // Timer stellt — eine Aufschrift, die einen anderen Takt behauptet als
     // den laufenden, waere schlimmer als gar keine.
     const _autoAn = function() { return t('toolbar.auto.on', { int: refreshLabel(nodes.length) }); };
-    mkbtn('nt-btn-auto', _autoAn(), function() {
+    const bAuto = mkbtn('nt-btn-auto', _autoAn(), function() {
         window._ntRefreshOn = !window._ntRefreshOn;
+        saveRefreshOn(window._ntRefreshOn);   // persistiert -> ueberlebt Navigation
         this.textContent = window._ntRefreshOn ? _autoAn() : t('toolbar.auto.off');
         this.style.opacity = window._ntRefreshOn ? '1' : '0.5';
     });
+    // Anfangszustand aus dem (persistierten) _ntRefreshOn spiegeln — sonst zeigte
+    // der Knopf nach einem Reload "an", obwohl Auto gespeichert aus ist.
+    bAuto.textContent = window._ntRefreshOn ? _autoAn() : t('toolbar.auto.off');
+    bAuto.style.opacity = window._ntRefreshOn ? '1' : '0.5';
 
     // LLDP-Kanten ein/aus
     let _lldpVisible = localStorage.getItem(NT_LLDP_KEY) !== '0';
@@ -960,6 +974,73 @@ export function setupToolbar(cy, wrap, nodes, groupNames, isDark, useLayout) {
         refreshKpi();
     });
 
+    // Link-state-Guess-Toggle: erratene, bestaetigte Switch-Switch-Kabel, die
+    // LLDP/CDP nicht melden. Wie expected ein reines Overlay (kein Re-Render):
+    // AN holt die bestaetigten Kanten async und zeichnet sie gepunktet, AUS
+    // entfernt sie. Ein Vorschlag — bestaetigen heisst manuelle Verbindung anlegen.
+    const bGuess = mkbtn('nt-btn-guess', '', null);
+    const _setGuessLabel = function() {
+        const on = loadGuess();
+        bGuess.textContent = t('toolbar.guess', { state: t('toolbar.guess.' + (on ? 'on' : 'off')) });
+        bGuess.style.opacity = on ? '1' : '0.5';
+        bGuess.title = t('toolbar.guess.tip');
+    };
+    _setGuessLabel();
+    bGuess.addEventListener('click', function() {
+        const on = !loadGuess();
+        saveGuess(on);
+        _setGuessLabel();
+        if (on) applyGuess(window._ntCy); else clearGuess(window._ntCy);
+    });
+
+    // IP-Konflikt-/Impersonation-Ebene: Knoten markieren, auf deren IP eine
+    // fremde MAC antwortet (dieselbe presence-Action wie der HIGH-Alarm). Wie
+    // SPOF reines cy-Styling + Detail-Panel-Refresh; holt die Liste async nach,
+    // deshalb rendert refreshDetail erst im applyConflicts-Callback (das offene
+    // Panel bekommt den Konflikt-Abschnitt, sobald die Daten da sind).
+    const bConflict = mkbtn('nt-btn-conflicts', '', null);
+    const _setConflictLabel = function() {
+        const on = loadConflicts();
+        bConflict.textContent = t('toolbar.conflicts', { state: t('toolbar.conflicts.' + (on ? 'on' : 'off')) });
+        bConflict.style.opacity = on ? '1' : '0.5';
+        bConflict.title = t('toolbar.conflicts.tip');
+    };
+    _setConflictLabel();
+    bConflict.addEventListener('click', function() {
+        const on = !loadConflicts();
+        saveConflicts(on);
+        _setConflictLabel();
+        if (on) { applyConflicts(window._ntCy, refreshDetail); }
+        else { clearConflicts(window._ntCy); refreshDetail(); }
+    });
+
+    // Transit-Shadow-Toggle: LLDP-Kanten dimmen, die durch eine transparente
+    // Bridge / einen Fixed-Wireless-AP (Ubiquiti Wave u.a.) hindurch gemeldet
+    // wurden — der Switch sieht am AP-Port auch jeden dahinter gebrueckten
+    // Subscriber. Die Klassifikation kommt fertig vom Backend (_transitShadow);
+    // wie Rings reines cy-Styling, kein Re-Render, kein Entfernen. refreshDetail
+    // nach dem Umschalten, damit ein offenes Kanten-Panel den Shadow-Abschnitt
+    // zeigt/verbirgt.
+    const bShadow = mkbtn('nt-btn-shadow', '', null);
+    const _setShadowLabel = function() {
+        const on = loadShadows();
+        bShadow.textContent = t('toolbar.shadow', { state: t('toolbar.shadow.' + (on ? 'on' : 'off')) });
+        bShadow.style.opacity = on ? '1' : '0.5';
+        bShadow.title = t('toolbar.shadow.tip');
+    };
+    _setShadowLabel();
+    bShadow.addEventListener('click', function() {
+        const on = !loadShadows();
+        saveShadows(on);
+        _setShadowLabel();
+        if (on) applyShadows(window._ntCy); else clearShadows(window._ntCy);
+        // Kollabieren (Inkrement 2) entfernt starke Durchreiche-Kanten aus dem
+        // Graphen -> die KPI-Kabelzahl aendert sich, also neu rechnen. refreshDetail
+        // blendet den Shadow-Abschnitt eines offenen Panels ein/aus.
+        refreshKpi();
+        refreshDetail();
+    });
+
     // FDB-abgeleitete Nachbarschaft (nur wo LLDP/CDP schweigt). Anders als
     // Rings/Expected ist das kein reines Styling: AUS sind die Kanten gar nicht
     // im Graphen (Pfad/Root-Cause/What-if sehen sie nicht), AN kommen sie dazu.
@@ -1040,6 +1121,25 @@ export function setupToolbar(cy, wrap, nodes, groupNames, isDark, useLayout) {
         }
     });
 
+    // VPN-Overlay: tag-deklarierte Tunnel (nt:vpn) als logische Kanten. Wie die
+    // L3-Toggles — AUS = gar nicht im Graphen, deshalb echter Re-Render.
+    const bVpn = mkbtn('nt-btn-vpn', '', null);
+    const _setVpnLabel = function() {
+        const on = loadVpn();
+        bVpn.textContent = t('toolbar.vpn', { state: t('toolbar.vpn.' + (on ? 'on' : 'off')) });
+        bVpn.style.opacity = on ? '1' : '0.5';
+        bVpn.title = t('toolbar.vpn.tip');
+    };
+    _setVpnLabel();
+    bVpn.addEventListener('click', function() {
+        saveVpn(!loadVpn());
+        _setVpnLabel();
+        const d = window._ntLastData || {};
+        if (d.nodes && d.nodes.length) {
+            _renderFn(wrap, d.nodes.slice(), (d.edges || []).slice(), d.url || '');
+        }
+    });
+
     // Color-scales editor: thresholds + colors of both scales, stored in
     // module.config (applies to everyone). Super admins only — the backend
     // checks anyway, but a button that can only say "no permission" is noise.
@@ -1048,6 +1148,21 @@ export function setupToolbar(cy, wrap, nodes, groupNames, isDark, useLayout) {
             openColorScalesPanel(wrap, isDark);
         });
         bScales.title = t('toolbar.scales.tip');
+    }
+
+    // Setup-Assistent: Opt-in-Feature-Templates per Klick an die sichtbaren
+    // Hosts linken. Nur fuer Admins mit Host-Konfigurationsrecht (can_setup);
+    // NetworkTopologySetup prueft es noch einmal. So erscheint der Knopf nicht,
+    // wo die Action ohnehin ablehnte.
+    if (window.NT_CONFIG && window.NT_CONFIG.can_setup) {
+        // Zahnrad-Glyph + Text wie beim MAC-Knopf (Glyph im Code, Text in i18n):
+        // "Set up" statt "Features" grenzt den Knopf (schaltet Opt-in-Features
+        // scharf = Einrichtung) klar vom Layers-Menue (Overlays einblenden = Ansicht)
+        // ab. Beide standen nebeneinander und lasen sich wie dasselbe.
+        const bSetup = mkbtn('nt-btn-setup', '\u2699\uFE0F ' + t('setup.toolbar'), function() {
+            openSetupWizard(cy, wrap, isDark);
+        });
+        bSetup.title = t('setup.toolbar.tip');
     }
 
     // Performance-Modus: einfache Severity-Punkte statt SVG-Pie-Knoten →
@@ -1114,6 +1229,54 @@ export function setupToolbar(cy, wrap, nodes, groupNames, isDark, useLayout) {
         setAllLinks(!allLinksOn());
         _setParLabel();
         if (applyBundleView(window._ntCy)) applyTrafficHeatmap(window._ntCy);
+    });
+
+    // Stats-Band (KPI-Kacheln unter der Toolbar) ein-/ausblenden — gewinnt dem
+    // Canvas eine ganze Bandhoehe. Default an; nur eine Klasse, kein Re-Render.
+    const bStats = mkbtn('nt-btn-statsbar', '', null);
+    const _isWallboard = function() { return document.body.classList.contains('nt-wallboard'); };
+    const _setStatsLabel = function() {
+        // Im Wallboard erzwingt kpi.js die Leiste (aus drei Metern zaehlt jede
+        // Kachel) — der Schalter waere dort wirkungslos. Also als dauerhaft AN
+        // zeigen und sperren, statt "off" zu melden und nichts zu tun: ein
+        // Toggle, der auf "off" springt und dimmt, aber die Leiste stehen laesst,
+        // sah aus wie ein kaputter Knopf (Review-Nit).
+        const on = _isWallboard() || loadStatsBar();
+        bStats.textContent = t('toolbar.statsbar', { state: on ? t('toolbar.on') : t('toolbar.off') });
+        bStats.style.opacity = on ? '1' : '0.5';
+        bStats.title = _isWallboard() ? t('toolbar.statsbar.wallboard') : t('toolbar.statsbar.tip');
+        bStats.disabled = _isWallboard();
+        bStats.style.cursor = _isWallboard() ? 'default' : '';
+    };
+    _setStatsLabel();
+    bStats.addEventListener('click', function() {
+        if (_isWallboard()) return;   // im Wallboard erzwungen, kein Toggle
+        saveStatsBar(!loadStatsBar());
+        _setStatsLabel();
+        applyStatsBar();
+    });
+
+    // Unverbundene Hosts (kantenlos, kein LLDP/CDP) aus-/einblenden. Default AN
+    // (sie werden als Raster gezeigt, unlinked-nodes.js); AUS = nur das
+    // verbundene Gewebe. Knopf verschwindet, wenn es gar keine kantenlosen gibt.
+    const bUnlinked = mkbtn('nt-btn-unlinked', '', null);
+    const _setUnlinkedLabel = function() {
+        const n = unlinkedCount(window._ntCy);
+        const shown = !loadHideUnlinked();
+        bUnlinked.textContent = t('toolbar.unlinked',
+            { n: n, state: shown ? t('toolbar.on') : t('toolbar.off') });
+        bUnlinked.style.opacity = shown ? '1' : '0.5';
+        bUnlinked.title = t('toolbar.unlinked.tip');
+        bUnlinked.style.display = n > 0 ? '' : 'none';
+    };
+    _setUnlinkedLabel();
+    bUnlinked.addEventListener('click', function() {
+        saveHideUnlinked(!loadHideUnlinked());
+        _setUnlinkedLabel();
+        arrangeUnlinked(window._ntCy);
+        // Reframe: beim Ausblenden faellt das Raster weg, beim Einblenden kommt
+        // es dazu -> auf die sichtbaren Knoten fitten.
+        try { if (window._ntCy) window._ntCy.fit(window._ntCy.nodes(':visible'), 40); } catch (e) {}
     });
 
     // Blaetter einklappen: Geraete mit genau einem Nachbarn verstecken und am

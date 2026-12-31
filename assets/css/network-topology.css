@@ -88,6 +88,12 @@
     align-items: center;
     gap: 4px;
     margin-left: auto;
+    /* Volle Topbar-Breite einnehmen (einziges Topbar-Kind). Ohne flex-grow
+       schrumpfte die Bar auf Inhaltsbreite und sass per margin-left:auto rechts
+       — auf Tabs mit wenigen Toolbar-Items (Geo/Table/Mgmt) zog das die Tab-Zone
+       nach rechts mit. Voll + justify-content:flex-end + margin-right:auto an der
+       Tab-Zone => Tabs links, Menues rechts, auf JEDEM Tab gleich. */
+    flex-grow: 1;
     /* Wrap wenn die Toolbar nicht in eine Zeile passt — sonst fliegen
        Buttons rechts aus dem Viewport, vor allem auf engen Bildschirmen
        oder wenn der Sev-Filter + Such-Input + Presets-Block + Mail
@@ -372,6 +378,12 @@ body.nt-wallboard .nt-topbar__actions .btn-small {
     flex-shrink: 0;
     padding: 8px 12px;
     box-sizing: border-box;
+}
+
+/* Stats-Band per View-Menue ausgeblendet — gewinnt dem Canvas die ganze
+   Bandhoehe zurueck (nicht nur die Chips leeren). */
+.nt-kpi--hidden {
+    display: none;
 }
 
 .nt-kpi__chip {

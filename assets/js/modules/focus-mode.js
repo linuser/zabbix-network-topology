@@ -24,33 +24,72 @@
 import { t } from './i18n.js';
 import { loadLinks } from './storage.js';
 import { edgeEnds } from './utils.js';
+import { fetchServiceStatus, serviceStatusChip } from './service-status.js';
 
 const MIN_HOPS = 1;
 const MAX_HOPS = 6;
 
 let _focusId   = null;   // host id in focus (string) or null
 let _focusHops = 1;
+// Service focus runs in PARALLEL to the single-host focus but is mutually
+// exclusive with it: a set of host ids (the hosts carrying the same nt:service
+// tag) plus the switch that connects them. Null when no service is focused.
+// Kept separate from _focusId so the hop +/- buttons and the per-host BFS stay
+// untouched — a service focus is "these hosts and what links them", not "n hops
+// around one host".
+let _serviceIds   = null;   // string[] of host ids, or null
+let _serviceLabel = '';
 // Stats of the last filter run — the banner is built in render() AFTER the
 // wrap cleanup and needs the numbers from before.
 let _lastStats = { shown: 0, total: 0, label: '' };
+
+// Max connecting nodes pulled in beyond the service hosts themselves. Reiner
+// Anti-Fan-out-Deckel, KEINE erwartete Grenze: ein Verbindungsknoten (≥2
+// Mitglieds-Nachbarn) ist genau das Erwuenschte, nicht das Pathologische. Darum
+// grosszuegig — bei zu kleinem Wert fiele in einem Dienst mit sehr vielen
+// Switches ausgerechnet der Switch weg, der zwei Mitglieder verbindet, und die
+// stuenden dann unverbunden da. 512 deckt jeden realistischen Dienst; der Deckel
+// greift nur noch gegen echte Entgleisung.
+const MAX_SERVICE_CONNECTORS = 512;
 
 // Re-render callback, injected from network-topology.js.
 let _rerender = null;
 export function setFocusRenderCallback(fn) { _rerender = fn; }
 
-export function isFocusActive() { return _focusId !== null; }
-export function getFocusId()    { return _focusId; }
-export function getFocusHops()  { return _focusHops; }
+// isFocusActive() stays the single truth the whole render pipeline guards on
+// (position-save suppression, banner, KPI subset): it is true for EITHER focus
+// kind, so none of those call sites need to learn about service focus.
+export function isFocusActive()        { return _focusId !== null || _serviceIds !== null; }
+export function isServiceFocusActive() { return _serviceIds !== null; }
+export function getFocusId()           { return _focusId; }
+export function getFocusHops()         { return _focusHops; }
+// Host-IDs des aktiven Service-Fokus (Kopie) oder null — fuer den Deeplink,
+// der die Menge (IDs, nie den Service-Namen) in die URL schreibt.
+export function getServiceFocusIds()   { return _serviceIds ? _serviceIds.slice() : null; }
 
 export function setFocus(hostId, hops) {
     _focusId   = String(hostId);
     _focusHops = Math.min(MAX_HOPS, Math.max(MIN_HOPS, hops | 0));
+    _serviceIds = null;   // host focus replaces a service focus
+    _serviceLabel = '';
+    if (_rerender) _rerender();
+}
+
+// Focus the hosts of one service (by nt:service label). Mutually exclusive with
+// the single-host focus. An empty/one-host set is still a valid focus — the
+// filter reports how many were actually found in the current data.
+export function setServiceFocus(hostIds, label) {
+    _serviceIds   = (hostIds || []).map(String);
+    _serviceLabel = String(label || '');
+    _focusId      = null;
     if (_rerender) _rerender();
 }
 
 export function clearFocus() {
-    if (_focusId === null) return;
+    if (_focusId === null && _serviceIds === null) return;
     _focusId = null;
+    _serviceIds = null;
+    _serviceLabel = '';
     _removeBanner();
     if (_rerender) _rerender();
 }
@@ -61,6 +100,8 @@ export function clearFocus() {
 // full map.
 export function dropFocus() {
     _focusId = null;
+    _serviceIds = null;
+    _serviceLabel = '';
     _removeBanner();
 }
 
@@ -79,7 +120,72 @@ function _changeHops(delta) {
 // Does not mutate the inputs. Returns:
 //   { found: false }                            focus host not in the data
 //   { found: true, nodes, edges, shown, total } filtered subset
+// ── Service focus: the pure rule ───────────────────────────────────────────
+// REIN (kein DOM, kein Storage): gegeben die Knoten, die Kanten, die manuellen
+// Links und die Service-Host-Menge → die sichtbare Knoten-Id-Menge.
+//
+//   sichtbar = S ∪ { n ∉ S : n ist zu ≥2 Mitgliedern von S direkt benachbart }
+//
+// Das ≥2 ist der ganze Trick: der Switch, an dem die Service-Hosts haengen,
+// verbindet mindestens zwei von ihnen und kommt dazu; ein Switch, an dem nur
+// EIN Service-Host haengt, ist nicht "der verbindende" und bleibt draussen.
+// Kein Hop-BFS — die Service-Semantik ist "die Hosts und was sie verbindet".
+// Exportiert, damit ci:frontend dieselbe Regel prueft, die die Karte filtert.
+export function computeServiceVisible(nodes, edges, links, serviceIds) {
+    const known = {};
+    (nodes || []).forEach(function(n) { known[String(n.id)] = true; });
+
+    const want = {};
+    (serviceIds || []).forEach(function(id) { if (known[String(id)]) want[String(id)] = true; });
+
+    const adj = {};
+    function link(a, b) {
+        (adj[a] = adj[a] || {})[b] = true;
+        (adj[b] = adj[b] || {})[a] = true;
+    }
+    (edges || []).forEach(function(e) {
+        const ends = edgeEnds(e), s = ends[0], tg = ends[1];
+        if (!s || !tg || s === tg || !known[s] || !known[tg]) return;
+        link(s, tg);
+    });
+    (links || []).forEach(function(l) {
+        const s = String(l.s), tg = String(l.t);
+        if (s === tg || !known[s] || !known[tg]) return;
+        link(s, tg);
+    });
+
+    const visible = {};
+    Object.keys(want).forEach(function(id) { visible[id] = true; });
+
+    // Verbindende Knoten: zu ≥2 Service-Hosts benachbart, selbst kein Mitglied.
+    let added = 0;
+    Object.keys(adj).forEach(function(id) {
+        if (want[id] || visible[id]) return;
+        let touches = 0;
+        const nbrs = adj[id];
+        for (const nb in nbrs) { if (want[nb]) { touches++; if (touches >= 2) break; } }
+        if (touches >= 2 && added < MAX_SERVICE_CONNECTORS) { visible[id] = true; added++; }
+    });
+
+    return { ids: visible, members: Object.keys(want).length };
+}
+
+function filterToFocusSet(nodes, edges) {
+    const vis = computeServiceVisible(nodes, edges, loadLinks(), _serviceIds);
+    if (vis.members === 0) return { found: false };   // kein Service-Host in den Daten
+
+    const fNodes = nodes.filter(function(n) { return vis.ids[String(n.id)]; });
+    const fEdges = (edges || []).filter(function(e) {
+        const ends = edgeEnds(e);
+        return vis.ids[ends[0]] && vis.ids[ends[1]];
+    });
+
+    _lastStats = { shown: fNodes.length, total: nodes.length, label: _serviceLabel };
+    return { found: true, nodes: fNodes, edges: fEdges, shown: fNodes.length, total: nodes.length };
+}
+
 export function filterToFocus(nodes, edges) {
+    if (_serviceIds !== null) return filterToFocusSet(nodes, edges);
     const focusId = _focusId;
     const known = {};
     let focusNode = null;
@@ -145,7 +251,10 @@ function _removeBanner() {
 
 export function renderFocusBanner(wrap) {
     _removeBanner();
-    if (_focusId === null || !wrap) return;
+    // Banner bei BEIDEN Fokus-Arten — nicht nur Einzelhost. Der Service-Fokus
+    // hat _focusId === null, aber _serviceIds gesetzt; die alte Bedingung hat
+    // seinen Banner verschluckt.
+    if ((_focusId === null && _serviceIds === null) || !wrap) return;
 
     const banner = document.createElement('div');
     banner.id = 'nt-focus-banner';
@@ -155,25 +264,50 @@ export function renderFocusBanner(wrap) {
         + 'box-shadow:0 4px 16px rgba(0,0,0,0.3)';
 
     const txt = document.createElement('span');
-    txt.textContent = t('focus.banner', {
-        host:  _lastStats.label,
-        hops:  _focusHops === 1 ? t('focus.hop_one') : t('focus.hop_n', { n: _focusHops }),
-        shown: _lastStats.shown,
-        total: _lastStats.total
-    });
+    txt.textContent = _serviceIds !== null
+        ? t('focus.service.banner', {
+            service: _lastStats.label,
+            shown:   _lastStats.shown,
+            total:   _lastStats.total
+        })
+        : t('focus.banner', {
+            host:  _lastStats.label,
+            hops:  _focusHops === 1 ? t('focus.hop_one') : t('focus.hop_n', { n: _focusHops }),
+            shown: _lastStats.shown,
+            total: _lastStats.total
+        });
     banner.appendChild(txt);
+
+    // Service-Fokus: den ECHTEN IT-Service-Status (service.get) nachladen und als
+    // Chip zwischen Text und Exit zeigen. Reichert nur an — die Mitgliedschaft
+    // bleibt tag-basiert. Platzhalter sofort, Fuellung async; ein spaeter
+    // ersetzter Banner bekommt beim naechsten Render seinen eigenen Chip.
+    if (_serviceIds !== null && _lastStats.label) {
+        const chipWrap = document.createElement('span');
+        chipWrap.style.cssText = 'display:inline-flex;align-items:center';
+        banner.appendChild(chipWrap);
+        const wantLabel = _lastStats.label;
+        fetchServiceStatus([wantLabel]).then(function(map) {
+            const info = map[wantLabel] || null;
+            chipWrap.appendChild(serviceStatusChip(info, true));
+        }, function() { /* kein Status -> Banner bleibt ohne Chip */ });
+    }
 
     const btnCss = 'background:rgba(255,255,255,0.15);border:1px solid rgba(255,255,255,0.4);'
         + 'color:#fff;border-radius:4px;padding:2px 10px;font-size:11px;cursor:pointer;'
         + 'font-family:inherit';
-    [['−', t('focus.minus.tip'), -1], ['+', t('focus.plus.tip'), +1]].forEach(function(def) {
-        const b = document.createElement('button');
-        b.textContent = def[0];
-        b.title = def[1];
-        b.style.cssText = btnCss;
-        b.addEventListener('click', function() { _changeHops(def[2]); });
-        banner.appendChild(b);
-    });
+    // Hop +/- nur beim Einzelhost-Fokus: beim Service-Fokus gibt es keine
+    // Hop-Tiefe (die Auswahl ist die Host-Menge, nicht ein Radius).
+    if (_serviceIds === null) {
+        [['−', t('focus.minus.tip'), -1], ['+', t('focus.plus.tip'), +1]].forEach(function(def) {
+            const b = document.createElement('button');
+            b.textContent = def[0];
+            b.title = def[1];
+            b.style.cssText = btnCss;
+            b.addEventListener('click', function() { _changeHops(def[2]); });
+            banner.appendChild(b);
+        });
+    }
 
     const end = document.createElement('button');
     end.textContent = t('focus.end');

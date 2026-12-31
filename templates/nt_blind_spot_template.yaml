@@ -19,9 +19,11 @@ zabbix_export:
         can trigger when a whole site goes dark from the centre, instead of
         someone having to open the map to notice.
 
-        Sent are the number of blind hosts (nt.blind.hosts) and the number
-        of distinct offline directions/proxies behind them (nt.blind.sites).
-        Opt-in: without these items the sender simply skips the push.
+        Sent are the number of blind hosts (nt.blind.hosts), the number of
+        distinct offline directions/proxies behind them (nt.blind.sites), and
+        a human-readable list of which directions (nt.blind.text) that drives
+        the trigger name/opdata. Opt-in: without these items the sender skips
+        the push.
       groups:
         - name: Templates
       items:
@@ -43,7 +45,27 @@ zabbix_export:
           description: 'Number of distinct offline proxies/directions that hosts sit behind.'
           triggers:
             - uuid: 5e3d1aebf2034f60b92d993f4975025b
-              expression: 'last(/NT Blind Spots/nt.blind.sites)>0'
+              # Welche Richtungen blind sind, steht in nt.blind.text (je Site die
+              # Zahl dahinter unsichtbarer Hosts). Via event_name landet das "wo"
+              # in der Benachrichtigung; nodata(...)>=0 bindet den Text-Item in den
+              # Ausdruck (Zabbix verlangt das), ist immer wahr und nie unbekannt,
+              # koppelt also die Alarmierung NICHT (gefeuert wird nur von sites>0).
+              expression: 'last(/NT Blind Spots/nt.blind.sites)>0 and nodata(/NT Blind Spots/nt.blind.text,30m)>=0'
               name: 'Topology blind spot: {ITEM.LASTVALUE1} proxy direction(s) offline'
+              event_name: 'Blind spot: {ITEM.LASTVALUE2}'
+              opdata: '{ITEM.LASTVALUE2}'
               priority: HIGH
-              description: 'One or more Zabbix proxies that monitor mapped hosts are offline - those hosts are blind from the central server (they may still be healthy on-site). Open the Network Topology map, "Vantage / blind spot" layer, to see which sites. Distinguishes a site outage from a broken path to it.'
+              # Manuelles Schliessen erlaubt, wie bei den Presence-Triggern: ein
+              # chronischer blinder Fleck (z. B. ein bewusst toter Proxy) laesst
+              # sich so wegquittieren; die nodata-Recovery holt ihn zurueck, sobald
+              # der Proxy wieder Daten liefert.
+              manual_close: 'YES'
+              description: 'One or more Zabbix proxies that monitor mapped hosts are offline - those hosts are blind from the central server (they may still be healthy on-site). nt.blind.text names which directions and how many hosts sit behind each. Distinguishes a site outage from a broken path to it.'
+        - uuid: 9c2f1b7a4e8d4a3fb60c5e2d71a9f084
+          name: 'NT: Blind spot details'
+          type: TRAP
+          key: nt.blind.text
+          value_type: TEXT
+          history: 90d
+          trends: '0'
+          description: 'Human-readable list of the blind directions ("proxy (N hosts); grp:site (M hosts)"), "-" if none. Drives the blind-spot trigger name/opdata.'

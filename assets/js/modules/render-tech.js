@@ -37,8 +37,8 @@ import { applyPortLabels } from './port-labels.js';
 import { notifyTopoChanges } from './topo-notify.js';
 import { showTip, hideTip, moveTip, showEdgeTip } from './tooltip.js';
 import { showCtx, hideCtx } from './context-menu.js';
-import { showDetail, hideDetail } from './detail-panel.js';
-import { showEdgeDetail } from './edge-detail.js';
+import { showDetail, hideDetail, refreshDetail } from './detail-panel.js';
+import { showEdgeDetail, setGuessConfirmHandler } from './edge-detail.js';
 import { setupLegend, setupBottomLegend } from './legend.js';
 import { setupMinimap, showMinimap } from './minimap.js';
 import {
@@ -46,6 +46,7 @@ import {
     isLinkModeActive, getLinkFirst, setLinkFirst, exitLinkMode
 } from './manual-links.js';
 import { ensureBaseToolbar } from './tabs.js';
+import { arrangeUnlinked } from './unlinked-nodes.js';
 import { updateKpi, refreshKpi } from './kpi.js';
 import { applyTrafficHeatmap, startEdgeAnimation } from './traffic.js';
 import { applyBundleView, bindBundleView, trunkData } from './parallel-links.js';
@@ -54,19 +55,22 @@ import { collapseLeaves, bindCollapse, leafCandidates, collapsePref,
 import { buildLayoutConfig, letzterLayoutGrund } from './layouts.js';
 import { buildCytoscapeStyle } from './render-tech-style.js';
 import { injectInternetCloud, injectGhostNodes, injectOspfGhosts, injectBgpGhosts, buildNodeElements, buildEdgeElements, tagWlanAp, measuredEdgeStatus, edgeStatusKey } from './build-elements.js';
-import { isFocusActive, filterToFocus, dropFocus, renderFocusBanner } from './focus-mode.js';
+import { isFocusActive, isServiceFocusActive, filterToFocus, dropFocus, renderFocusBanner } from './focus-mode.js';
 import { initClientFocus, revealClientsOf, hideAllClients, isClientNode } from './client-focus.js';
 import { toast, toastTruncatedOnce } from './toast.js';
 import { fetchJson } from './http.js';
 import { setupGroupHulls, destroyGroupHulls } from './group-hulls.js';
 import { runGroupClusterLayout } from './group-cluster-layout.js';
-import { NT_GROUP_CLUSTER_KEY, loadGhostMode, loadRings, loadExpected, loadVlanFilter, loadFdb, loadOspf, loadBgp, loadIp, loadSpof, loadResilience, loadFailureCompare, loadProxyView } from './storage.js';
+import { NT_GROUP_CLUSTER_KEY, loadGhostMode, loadRings, loadExpected, loadGuess, loadConflicts, loadVlanFilter, loadFdb, loadOspf, loadBgp, loadIp, loadVpn, loadSpof, loadResilience, loadFailureCompare, loadProxyView, loadShadows } from './storage.js';
 import { applyRings } from './rings.js';
+import { applyConflicts } from './conflict-layer.js';
 import { applySpof } from './spof.js';
 import { applyResilience } from './resilience.js';
 import { showFailureCompare } from './failure-compare.js';
 import { applyProxyView } from './proxy-view.js';
 import { applyExpected } from './expected-links.js';
+import { applyGuess } from './guess-links.js';
+import { applyShadows } from './transit-shadow.js';
 import { applyVlanFilter } from './vlan-filter.js';
 import { perfBegin, perfMark } from './perf.js';
 
@@ -76,8 +80,72 @@ import { perfBegin, perfMark } from './perf.js';
 let _setupToolbar = function() {};
 export function setSetupToolbarCallback(fn) { _setupToolbar = fn; }
 
+// ── B4: Guess-Kante per Ein-Klick bestaetigen ──────────────────────────────
+// Das Detail-Panel (edge-detail.js) zeigt an einer Vermutungs-Kante einen
+// "Bestaetigen"-Knopf und ruft diesen Handler. Er macht exakt dasselbe wie der
+// Link-Modus (addLink optimistisch + Undo-Punkt + KPI), nur ohne den Stern-
+// Modus-Umweg: er legt eine manuelle Verbindung zwischen den beiden Endpunkten
+// an und entfernt die gepunktete Vermutung. Ein neuer applyGuess zeichnet sie
+// nicht erneut (guess-links.js filtert Paare mit manueller Kante bereits weg).
+setGuessConfirmHandler(function(ed) {
+    const cy = ed.cy();
+    if (!cy) return;
+    const s  = ed.source().id();
+    const tg = ed.target().id();
+    const eid  = 'ml_' + s + '_' + tg;
+    const eid2 = 'ml_' + tg + '_' + s;
+    if (cy.getElementById(eid).length || cy.getElementById(eid2).length) {
+        ed.remove();           // schon verbunden -> nur die Vermutung weg
+        return;
+    }
+    recordBefore(cy);          // Undo-Punkt VOR der neuen Kante, wie im Link-Modus
+    const lbl = edgeLabel(cy, s, tg);
+    const mlScope = addLink(s, tg);
+    cy.add({ data: { id: eid, source: s, target: tg, tLabel: lbl,
+                     mlScope: mlScope, trafficIn: 0, trafficOut: 0 } });
+    ed.remove();
+    refreshKpi();
+    const sN = cy.getElementById(s).data('label')  || s;
+    const tN = cy.getElementById(tg).data('label') || tg;
+    toast(t('guess.confirmed', { a: sN, b: tN }), 'success');
+});
+
 // ── Modul-State ────────────────────────────────────────────────────────────
 let _posSaveTimer = null;
+
+// A — Viewport ueber einen refresh-ausgeloesten Voll-Render retten.
+// Normal fittet render() die Kamera (cy.fit auf alle Knoten). Loest aber der
+// 30s-Auto-Refresh wegen einer STRUKTURAENDERUNG (Host/Kabel kommt dazu oder
+// faellt weg) oder im Gruppenmodus ein volles render() aus, riss das den
+// eingezoomten Blick jedes Mal auf "alles sehen" zurueck — Feldmeldung: der
+// "big killer" beim Reinzoomen, um Geraetenamen zu lesen. Die Positionen bleiben
+// ohnehin erhalten (Preset aus loadPositions); nur die Kamera sprang. Setzt der
+// Refresh vor dem render() _ntRestoreViewport {zoom,pan}, stellen alle fit-Stellen
+// im Render-Pfad stattdessen genau diese Kamera wieder her. Ein Erst-Render oder
+// ein Tabwechsel setzt das Flag NICHT -> dort wird normal gefittet.
+function fitOrRestore(cyInst) {
+    if (!cyInst || (cyInst.destroyed && cyInst.destroyed())) return;
+    const vp = window._ntRestoreViewport;
+    if (vp && typeof vp.zoom === 'number' && vp.pan) {
+        try { cyInst.viewport({ zoom: vp.zoom, pan: { x: vp.pan.x, y: vp.pan.y } }); return; }
+        catch (e) { /* faellt unten auf fit zurueck */ }
+    }
+    try { cyInst.fit(cyInst.nodes(), 40); } catch (e) {}
+}
+
+// Vor einem refresh-ausgeloesten render() die aktuelle Kamera merken, damit
+// fitOrRestore sie danach wiederherstellt. Ein Sicherheits-Timeout raeumt das
+// Flag weg, falls layoutstop (das es sonst verbraucht) ausbleibt — sonst
+// koennte ein spaeterer, unabhaengiger Render die alte Kamera erben.
+function stashViewport(cyInst) {
+    try {
+        if (!cyInst || (cyInst.destroyed && cyInst.destroyed())) return;
+        const p = cyInst.pan();
+        window._ntRestoreViewport = { zoom: cyInst.zoom(), pan: { x: p.x, y: p.y } };
+        clearTimeout(window._ntRestoreVpTimer);
+        window._ntRestoreVpTimer = setTimeout(function() { window._ntRestoreViewport = null; }, 2500);
+    } catch (e) { window._ntRestoreViewport = null; }
+}
 
 
 // ── Auto-Refresh-Fehler dezent sichtbar machen ─────────────────────────────
@@ -136,10 +204,13 @@ export function render(wrap, nodes, edges, dataUrl) {
             nodes = _f.nodes;
             edges = _f.edges;
         } else {
-            // Focus host disappeared from the data (group switched, host
-            // deleted) → drop the focus quietly, show the full map.
+            // Focus-Ziel ist aus den Daten verschwunden (Gruppe gewechselt, Host
+            // geloescht) → Fokus still fallenlassen, ganze Karte zeigen. Beim
+            // Service-Fokus gibt es keinen einzelnen "Fokus-Host", daher eine
+            // eigene Meldung VOR dropFocus() (das raeumt den Service-Status weg).
+            const wasService = isServiceFocusActive();
             dropFocus();
-            toast(t('focus.gone'), 'warn');
+            toast(t(wasService ? 'focus.service.gone' : 'focus.gone'), 'warn');
         }
     }
 
@@ -320,6 +391,12 @@ export function render(wrap, nodes, edges, dataUrl) {
     // (_type 'ip'); die Kanten-Verzweigung gated sie an window._ntIpOn. KEINE
     // Geister-Injektion — ARP-Fernende sind Endgeraete, keine Peers.
     window._ntIpOn = loadIp();
+
+    // VPN-Overlay: nur ein Toggle. Die Tunnel-Kanten liegen schon in edges
+    // (_type 'vpn', tag-deklariert); die Kanten-Verzweigung in build-elements
+    // gated sie an window._ntVpnOn. KEINE Geister — ein Tunnel-Peer ist immer
+    // ein bekannter, ueberwachter Host.
+    window._ntVpnOn = loadVpn();
 
     // UniFi-Client -> AP-Namen auf die Rohknoten schreiben, bevor die Knoten-
     // Elemente gebaut werden (Tooltip/Detail lesen n.wlan_ap).
@@ -504,8 +581,8 @@ export function render(wrap, nodes, edges, dataUrl) {
     //  gehalten.)
 
     // Force resize after DOM settles (Cytoscape misst manchmal zu früh)
-    setTimeout(function() { if (cy && !cy.destroyed()) { cy.resize(); cy.fit(cy.nodes(), 40); } }, 200);
-    setTimeout(function() { if (cy && !cy.destroyed()) { cy.resize(); cy.fit(cy.nodes(), 40); } }, 600);
+    setTimeout(function() { if (cy && !cy.destroyed()) { cy.resize(); fitOrRestore(cy); } }, 200);
+    setTimeout(function() { if (cy && !cy.destroyed()) { cy.resize(); fitOrRestore(cy); } }, 600);
 
     // Boot-Pfad-Absicherung gegen "Container-Hoehe 0": der Flex-Wrapper
     // #nt-canvas-wrap bekommt seine Hoehe u.U. erst NACH dem Cytoscape-Init
@@ -523,7 +600,7 @@ export function render(wrap, nodes, edges, dataUrl) {
                 cyDiv.style.width  = wrap.clientWidth  + 'px';
                 cyDiv.style.height = wrap.clientHeight + 'px';
                 cy.resize();
-                if (!_fitOnce) { _fitOnce = true; cy.fit(cy.nodes(), 40); }
+                if (!_fitOnce) { _fitOnce = true; fitOrRestore(cy); }
             }
         });
         window._ntRO = _ro;
@@ -533,7 +610,7 @@ export function render(wrap, nodes, edges, dataUrl) {
         const usedPreset = (loadPositions && Object.keys(loadPositions()).length > 0);
         if (usedPreset) {
             setTimeout(function() {
-                if (window._ntCy) { window._ntCy.resize(); window._ntCy.fit(window._ntCy.nodes(), 40); }
+                if (window._ntCy) { window._ntCy.resize(); fitOrRestore(window._ntCy); }
             }, 300);
         }
     });
@@ -735,6 +812,15 @@ export function render(wrap, nodes, edges, dataUrl) {
     applyBundleView(cy);
     bindBundleView(cy, applyTrafficHeatmap);
 
+    // Transit-Shadow ZUERST unter den Overlays, wenn der Toggle an ist: starke
+    // Durchreicher werden aus dem Graphen GENOMMEN (Inkrement 2), und das muss
+    // VOR Ringen/SPOF/Resilience passieren. Sonst bildet eine Shadow-Kante
+    // (Switch->sub) mit dem echten Switch-AP und AP-sub ein Dreieck und wuerde
+    // als falscher Ring/als falsche Bruecke gewertet, ehe sie entfernt ist.
+    // NACH applyBundleView (Shadow-Kanten sind keine Buendel-Member, aber die
+    // Reihenfolge bleibt so konsistent mit den uebrigen Overlays).
+    if (loadShadows()) applyShadows(cy);
+
     // Ring-/Loop-Hervorhebung, wenn der Toggle an ist. NACH applyBundleView,
     // damit der Zyklen-Graph die zusammengeklappten Trunk-Kanten sieht (ein
     // Paar statt N parallelen). Nur Styling, keine Layout-Abhaengigkeit.
@@ -752,6 +838,14 @@ export function render(wrap, nodes, edges, dataUrl) {
     // Soll/Ist-Overlay (nt:expect): abweichende erwartete Kanten einzeichnen,
     // wenn der Toggle an ist. NACH applyBundleView wie die Ringe.
     if (loadExpected()) applyExpected(cy);
+    if (loadGuess()) applyGuess(cy);
+
+    // IP-Konflikt-/Impersonation-Ebene: betroffene Knoten markieren (holt die
+    // presence-Action async nach). Kein Layout-Bezug — reines Knoten-Styling.
+    // refreshDetail durchreichen: der Fetch kommt async, also muss ein offenes
+    // Panel neu rendern, wenn die Daten da sind — sonst zeigt es (bei Auto-
+    // Refresh mit offenem Panel) den Halo, aber nicht den Konflikt-Banner.
+    if (loadConflicts()) applyConflicts(cy, refreshDetail);
 
     // VLAN-Filter wieder anwenden, wenn eins gewaehlt ist (NT VLAN by SNMP).
     // NACH applyBundleView, damit die zusammengeklappten Trunk-Kanten die
@@ -999,13 +1093,27 @@ export function render(wrap, nodes, edges, dataUrl) {
                 const skipSave = window._ntSkipNextLayoutSave === true;
                 window._ntSkipNextLayoutSave = false;
                 if (!isFocusActive() && !skipSave) savePositions(window._ntCy);
-                window._ntCy.fit(window._ntCy.nodes(), 40);
+                // Kantenlose Hosts in ein Raster unter das Gewebe (oder ausblenden,
+                // je Toggle) — NACH savePositions, damit das Raster nicht als
+                // "User-Position" persistiert, und VOR fitOrRestore, damit es
+                // mitgerahmt wird.
+                arrangeUnlinked(window._ntCy);
+                // Letzte fit-Stelle im Render-Pfad: Kamera setzen (oder bei einem
+                // refresh-ausgeloesten Render die gemerkte wiederherstellen), dann
+                // das Flag verbrauchen, damit ein spaeterer Render normal fittet.
+                fitOrRestore(window._ntCy);
+                window._ntRestoreViewport = null;
                 applyTrafficHeatmap(window._ntCy);
                 applyPortLabels(window._ntCy);
+                // Shadow VOR Ringen/SPOF: starke Durchreicher werden entfernt,
+                // sonst werteten die Zyklen-/Bruecken-Analysen das Dreieck
+                // Switch-AP-sub als falschen Ring (siehe Voll-Render oben).
+                if (loadShadows()) applyShadows(window._ntCy);
                 if (loadRings()) applyRings(window._ntCy);
                 if (loadSpof()) applySpof(window._ntCy);
                 if (loadResilience()) applyResilience(window._ntCy);
                 if (loadExpected()) applyExpected(window._ntCy);
+                if (loadGuess()) applyGuess(window._ntCy);
                 if (loadProxyView()) applyProxyView(window._ntCy);
                 if (loadFailureCompare()) showFailureCompare(window._ntCy);
                 perfMark('post-layout overlays done (traffic/labels/rings) — map usable');
@@ -1094,6 +1202,7 @@ export function render(wrap, nodes, edges, dataUrl) {
                 let inGroupView = false;
                 try { inGroupView = localStorage.getItem(NT_GROUP_VIEW_KEY) === '1'; } catch (e) {}
                 if (inGroupView) {
+                    stashViewport(window._ntCy);   // Kamera über den Voll-Render retten (A)
                     render(wrap, data.nodes.slice(), (data.edges || []).slice(), dataUrl);
                     return;
                 }
@@ -1104,10 +1213,12 @@ export function render(wrap, nodes, edges, dataUrl) {
                 // wich von der Aenderungsmeldung ab. Signatur gegen den letzten
                 // Stand pruefen; nur bei Aenderung kontrolliert neu rendern
                 // (render() liest gespeicherte Positionen/Pins -> die bleiben;
-                // Zoom/Pan kann sich wie im Gruppenmodus neu setzen). Bei
+                // Zoom/Pan wird vor dem Render gemerkt und danach wiederhergestellt
+                // (stashViewport/fitOrRestore, A) — kein Kamera-Sprung mehr). Bei
                 // gleicher Signatur bleibt es beim billigen In-Place-Update.
                 const _newSig = structSig(data.nodes, data.edges);
                 if (_newSig !== (window._ntLastData.structSig || '')) {
+                    stashViewport(window._ntCy);   // Kamera über den Struktur-Re-Render retten (A)
                     render(wrap, data.nodes.slice(), (data.edges || []).slice(), dataUrl);
                     return;
                 }
@@ -1183,6 +1294,8 @@ export function render(wrap, nodes, edges, dataUrl) {
                 // aktualisierten _ntLastData, die eingezeichneten Soll-Kanten
                 // brauchen den Re-Apply.
                 if (loadExpected()) applyExpected(window._ntCy);
+                if (loadGuess()) applyGuess(window._ntCy);
+                if (loadShadows()) applyShadows(window._ntCy);
             })
             .catch(function(err) { _markRefresh(false, err); })   // Netz-/HTTP-/Parse-Fehler → Badge
             .finally(function() { _inFlight = false; });   // Abruf dieses Laufs beendet (P2-b)

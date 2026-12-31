@@ -79,6 +79,7 @@ final class FdbAdjacency {
      *        beidseitig bleibt beidseitig, egal wie alt eine Haelfte ist.
      *
      * @return array{edges:list<array{from:string,to:string,src:list<string>,ports:array<string,string>,ts:int,ts_peer:int,confidence:string,reporter:string}>,
+     *               transit_ports:array<string,array<string,bool>>,
      *               stats:array{self_mac_hosts:int,mutual:int,one_sided:int,stale_degraded:int,skipped_transit:int,skipped_dup:int}}
      */
     public static function build(array $hostSelfMac, array $fdbHits,
@@ -147,12 +148,17 @@ final class FdbAdjacency {
         //    sole[reporter][ownerHid] = ['port'=>..., 'ts'=>...]
         $sole           = [];
         $skippedTransit = 0;
+        $transitPorts   = [];   // [reporter][port] = true: Port mit >=2 Switch-MACs
         foreach ($portOwners as $reporter => $ports) {
             foreach ($ports as $port => $owners) {
                 if (count($owners) !== 1) {
                     // Mehrere Switch-Eigen-MACs am selben Port: Transit/Uplink,
                     // nicht aufloesbar. Einmal je solchem (Reporter,Port) zaehlen.
+                    // Die MENGE merken wir zusaetzlich: TransitShadow nutzt sie, um
+                    // durch eine transparente Bridge hindurch gemeldete LLDP-Kanten
+                    // zu daempfen (der Fan-out-Port ist genau ein solcher Transit).
                     $skippedTransit++;
+                    $transitPorts[(string) $reporter][(string) $port] = true;
                     continue;
                 }
                 $o  = (string) array_key_first($owners);
@@ -291,6 +297,9 @@ final class FdbAdjacency {
 
         return [
             'edges' => $edges,
+            // Transit-Ports (>=2 fremde Switch-MACs) je Reporter — fuer
+            // TransitShadow. Rohe Portnamen; TransitShadow normalisiert sie.
+            'transit_ports' => $transitPorts,
             'stats' => [
                 'self_mac_hosts'  => count($selfMacHosts),
                 'mutual'          => $mutualCnt,

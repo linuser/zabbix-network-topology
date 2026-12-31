@@ -61,6 +61,12 @@ let _syncUI = null;
 // Filter-Logik einmal als Helper, wird beim Build initial und bei jedem
 // Pillen-Klick erneut angewendet. Empty Set → alle sichtbar via reset-style.
 function applyFilter(cy) {
+    // Severity-Filter sitzt seit der Toolbar-Entschlackung in einem kompakten
+    // "Severity"-Dropdown; dessen Trigger traegt einen Aktiv-Punkt. Jeder Pfad,
+    // der den Filter aendert (Pillen-Klick, KPI-Kachel via setSevLevels,
+    // Offline, Reset), landet hier — ein Event an dieser einen Stelle haelt den
+    // Punkt synchron, ohne dass sev-filter.js den Trigger kennen muss.
+    try { document.dispatchEvent(new Event('nt-sevfilter-change')); } catch (e) { /* kein DOM (Test) */ }
     // SLA-Only ueberschreibt Severity genau wie Offline-Only: nur Hosts, deren
     // Problem an einem Service haengt. Eine Kante bleibt, wenn BEIDE Enden
     // relevant sind — sonst haengt sie ins Leere.
@@ -139,6 +145,13 @@ export function activeSlaOnly() {
 // Kachel optisch zu markieren.
 export function activeSevLevels() {
     return Array.from(_sevFilter);
+}
+
+// Ist IRGENDEIN Filter dieser Achse scharf (Severity-Stufe, Offline-Only oder
+// SLA-Only)? Fuer den Aktiv-Punkt am "Severity"-Dropdown-Trigger, damit man im
+// eingeklappten Zustand sieht, dass die Karte gefiltert ist.
+export function anyFilterActive() {
+    return _sevFilter.size > 0 || _offlineOnly || _slaOnly;
 }
 
 export function buildSevFilter(bar, cy) {

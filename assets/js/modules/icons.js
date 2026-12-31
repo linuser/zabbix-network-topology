@@ -152,7 +152,10 @@ export function makeNodeImage(d) {
         d._stpRoot ? 1 : 0,
         // Stack-Badge (×N / Ausfall) — sonst zeigt der Cache die alte Member-Zahl
         // oder verpasst, dass ein Member ausgefallen ist.
-        d.stack ? (d.stack.members + ':' + (d.stack.failed == null ? 'x' : d.stack.failed)) : ''
+        d.stack ? (d.stack.members + ':' + (d.stack.failed == null ? 'x' : d.stack.failed)) : '',
+        // Hardware-Gesundheit (Warn-/Crit-Glyph) — sonst behaelt der Cache den
+        // alten Zustand nach einem Wechsel bei (gruen->warn->crit).
+        d.hw ? d.hw.state : ''
     ].join('|');
     if (_imgCache[key]) return _imgCache[key];
 
@@ -408,6 +411,30 @@ export function makeNodeImage(d) {
            + '<path d="M-1.5,1.5 L5,-5"/>'
            + '<path d="M-2.5,-5.5 A3.6,3.6 0 1 0 -5.5,-2.5"/>'
            + '</g>';
+    }
+
+    // Hardware-Gesundheits-Glyph: Warn-Dreieck UNTEN LINKS (die letzte freie
+    // Ecke — Krone oben links, Problem/Maintenance oben rechts, Stack/WLAN unten
+    // rechts). Nur bei warn(1)/crit(2); ok braucht kein Zeichen, und unknown(-1)
+    // zeichnet NICHTS — ein als unbekannt gemeldeter Sensor ist keine Aussage
+    // ueber Gesundheit (Geist-Linie: nicht gruen faerben, aber auch nicht
+    // alarmieren). Ein Dreieck, nicht der Badge-Kreis der anderen Ecken: das
+    // universelle Warnzeichen trennt den HW-Zustand sichtbar von Problem (roter
+    // Kreis) und Maintenance (amber Schraubenschluessel). Amber warn, rot crit.
+    if (d.hw && (d.hw.state === 1 || d.hw.state === 2)) {
+        const hFill = d.hw.state === 2 ? '#ef4444' : '#f59e0b';
+        const hH = 11;                 // halbe Hoehe/Breite
+        const hX = hH + 3;             // Mitte X (unten links)
+        const hY = C * 2 - hH - 3;     // Mitte Y
+        // Gefuelltes Dreieck (Spitze oben) mit weisser Kontur, dazu ein weisses
+        // Ausrufezeichen (Strich + Punkt).
+        p += '<path d="M ' + hX + ' ' + (hY - hH)
+           + ' L ' + (hX + hH) + ' ' + (hY + hH * 0.85)
+           + ' L ' + (hX - hH) + ' ' + (hY + hH * 0.85) + ' Z"'
+           + ' fill="' + hFill + '" stroke="white" stroke-width="1.5" stroke-linejoin="round"/>';
+        p += '<line x1="' + hX + '" y1="' + (hY - hH * 0.35) + '" x2="' + hX + '" y2="' + (hY + hH * 0.25) + '"'
+           + ' stroke="white" stroke-width="2" stroke-linecap="round"/>';
+        p += '<circle cx="' + hX + '" cy="' + (hY + hH * 0.6) + '" r="1.3" fill="white"/>';
     }
 
     const svg = '<svg xmlns="http://www.w3.org/2000/svg" width="' + (C * 2) + '" height="' + (C * 2) + '">' + p + '</svg>';

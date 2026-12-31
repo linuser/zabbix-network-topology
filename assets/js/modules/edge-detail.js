@@ -44,11 +44,21 @@ import { t } from './i18n.js';
 import { utilizationColor, utilizationPct } from './traffic.js';
 import { linkQualityScore } from './link-quality.js';
 import { bundleMembers, trunkData, memberDown } from './parallel-links.js';
+import { loadShadows } from './storage.js';
 
 // Schwellen wie in traffic.js — Errors/Discards sind nach Zabbix-Preprocessing
 // 'change per second', 1 Error/s ist bereits viel.
 const ERR_THRESHOLD  = 1;
 const DROP_THRESHOLD = 5;
+
+// B4 — "Bestaetigen" an der Guess-Kante: das Panel zeigt den Knopf, aber das
+// Anlegen der manuellen Verbindung (optimistischer Server-Write, Undo-Punkt,
+// KPI-Refresh) lebt im Hauptmodul. Statt hier storage/kpi/layout-history zu
+// importieren (zirkulaer, und die Logik stuende doppelt neben dem Link-Modus),
+// injiziert render-tech.js den Handler — dasselbe Muster wie
+// context-menu.js::setResolveAggregateCallback. Fehlt er, ist der Knopf still.
+let _onGuessConfirm = null;
+export function setGuessConfirmHandler(fn) { _onGuessConfirm = fn; }
 
 function section(parent, label) {
     parent.appendChild(el('div',
@@ -199,6 +209,19 @@ function portSparkline(parent, hostId, ifIndex) {
         .catch(function() { if (zeile.parentNode) zeile.parentNode.removeChild(zeile); });
 }
 
+// Alter eines Belegs: die Kante ist so frisch wie der letzte Poll des Hosts,
+// der sie gemeldet hat. Ganze Minuten/Stunden — eine Sekundenangabe suggeriert
+// eine Genauigkeit, die der Poll-Takt nicht hergibt (wie bei der Stale-Pille).
+function fmtEvidenceAge(nowSec, ls) {
+    if (!ls || ls <= 0) return null;
+    const m = Math.max(0, Math.round((nowSec - ls) / 60));
+    if (m < 1)  return t('edge.evidence.age.now');
+    if (m < 90) return t('edge.evidence.age.min', { n: m });
+    const h = Math.round(m / 60);
+    if (h < 48) return t('edge.evidence.age.hr', { n: h });
+    return t('edge.evidence.age.day', { n: Math.round(h / 24) });
+}
+
 export function showEdgeDetail(panel, ed, asMember) {
     // Collapsed bundle: the trunk's totals, not the lead member's own values
     // — unless a member row asked for exactly this member.
@@ -214,6 +237,7 @@ export function showEdgeDetail(panel, ed, asMember) {
     const istManuell = String(d.id || '').indexOf('ml_') === 0;
     const istGhost   = !!d._isGhostEdge;
     const istStale   = !!d._isStaleEdge;
+    const istGuess   = !!d._guessEdge;
     const quellen    = Array.isArray(d.src) ? d.src : [];
 
     panel.style.display = 'block';
@@ -262,6 +286,10 @@ export function showEdgeDetail(panel, ed, asMember) {
         srcRow.appendChild(pill(t('edge.src.manual'), '#7c3aed', t('edge.src.manual.tip')));
     } else if (istGhost) {
         srcRow.appendChild(pill(t('edge.src.ghost'), '#94a3b8', t('edge.src.ghost.tip')));
+    } else if (istGuess) {
+        // Teal wie der gepunktete Kantenstil (render-tech-style.js): erschlossen,
+        // ueber viele Laeufe bestaetigt, aber eine Vermutung — keine Messung.
+        srcRow.appendChild(pill(t('edge.src.guess'), '#0d9488', t('edge.src.guess.tip')));
     } else {
         if (quellen.indexOf('lldp') >= 0) srcRow.appendChild(pill('LLDP', '#16a34a', ''));
         if (quellen.indexOf('cdp')  >= 0) srcRow.appendChild(pill('CDP',  '#16a34a', ''));
@@ -279,6 +307,85 @@ export function showEdgeDetail(panel, ed, asMember) {
         }
     }
     if (!srcRow.childNodes.length) srcRow.appendChild(el('span', 'color:var(--nt-muted,#94a3b8)', '—'));
+
+    // ── Guess-Kante: Beleg + Ein-Klick-Bestaetigen (B4) ──────────────────────
+    // Eine Vermutung traegt NICHTS von dem, was unten kommt (Ports beider Enden,
+    // Traffic, Interface-Health) — nur Korrelation, Persistenz und die rohen
+    // ifIndex-Paare. Deshalb eigener, frueher Zweig mit eigenem Abschluss.
+    if (istGuess) {
+        panel.appendChild(srcRow);
+        section(panel, t('guess.sec'));
+        const pct  = Math.round((Number(d._guessScore) || 0) * 100);
+        const seen = Number(d._guessSeen) || 0;
+        const runs = Number(d._guessRuns) || 0;
+        row(panel, t('guess.correlation'), pct + '%');
+        row(panel, t('guess.persistence'), seen + ' / ' + runs);
+        if (d._guessPortA || d._guessPortB) {
+            row(panel, t('guess.ports'),
+                'ifIndex ' + (d._guessPortA || '?') + ' ↔ ' + (d._guessPortB || '?'));
+        }
+        // Der Knopf. Teal wie die Kante; er legt eine manuelle Verbindung an
+        // (Handler aus render-tech.js) und schliesst danach das Panel.
+        const btn = el('button',
+            'margin-top:9px;width:100%;padding:6px 10px;border:1px solid #0d9488;border-radius:6px;'
+            + 'background:rgba(13,148,136,0.10);color:#0f766e;font-size:11px;font-weight:600;'
+            + 'cursor:pointer', t('guess.confirm'));
+        btn.title = t('guess.confirm.tip');
+        btn.addEventListener('click', function(ev) {
+            ev.stopPropagation();
+            if (_onGuessConfirm) {
+                try { _onGuessConfirm(ed); } catch (e) {}
+            }
+            hideDetail(panel);
+        });
+        panel.appendChild(btn);
+        hint(panel, t('guess.confirm.hint'));
+        return;
+    }
+
+    // ── VPN-Overlay-Kante ─────────────────────────────────────────────────────
+    // Ein tag-deklarierter Tunnel (nt:vpn), logisch — kein Kabel, kein Port, kein
+    // Traffic. Die generischen Abschnitte unten (Belege/Ports/Traffic/Health)
+    // passen alle nicht; sie laufen zudem auf die am Element gesetzten
+    // reporters=[src,tgt]/confirmed=true auf und zeigten die Kante irrefuehrend
+    // als beidseitig bestaetigtes Kabel ohne Ports. Deshalb eigener, frueher
+    // Zweig mit eigenem Abschluss — wie Guess. Zeigt Zugehoerigkeit, den
+    // gefalteten up/down/unknown-Status und — ehrlich wie die LLDP-Belege —
+    // WELCHES Item die Faerbung treibt, mit letztem Wert und Alter.
+    if (d.kind === 'vpn' || d._isVpnEdge) {
+        srcRow.textContent = '';
+        srcRow.appendChild(pill('VPN', '#9333ea', t('edge.src.vpn.tip')));
+        const st = d.vpnStatus || 'unknown';
+        const stCol = st === 'up' ? '#16a34a' : (st === 'down' ? '#dc2626' : '#9333ea');
+        srcRow.appendChild(pill(t('edge.vpn.' + st), stCol, t('edge.vpn.status.tip')));
+        panel.appendChild(srcRow);
+
+        const readings = Array.isArray(d.vpnReadings) ? d.vpnReadings : [];
+        if (readings.length) {
+            section(panel, t('edge.vpn.sec'));
+            const nowSec = Date.now() / 1000;
+            readings.forEach(function(rd) {
+                const node  = ed.cy().getElementById(String((rd && rd.host) || ''));
+                const label = (node && node.length && node.data('label')) || String((rd && rd.host) || '');
+                // Key (admin-definiert) und Wert (vom Geraet) ueber el()/textContent.
+                const v = el('span', 'color:var(--nt-muted,#94a3b8);font-size:11px');
+                v.appendChild(el('span', 'color:var(--nt-text,#0f172a)', String((rd && rd.key) || '')));
+                if (rd && rd.value !== null && rd.value !== undefined && rd.value !== '') {
+                    v.appendChild(document.createTextNode(' = '));
+                    v.appendChild(el('b', 'color:var(--nt-text,#0f172a)', String(rd.value)));
+                }
+                const age = fmtEvidenceAge(nowSec, Number((rd && rd.clock) || 0));
+                v.appendChild(document.createTextNode(' \u00B7 ' + (age || t('edge.evidence.age.unknown'))));
+                row(panel, label, null, v);
+            });
+        } else {
+            // Kein Status-Item am Tag (nt:vpn ohne /<key>): nur die Zugehoerigkeit,
+            // ehrlich kein up/down. Hinweis, wie man es scharfschaltet.
+            panel.appendChild(el('div',
+                'font-size:11px;color:var(--nt-muted,#94a3b8);line-height:1.45', t('edge.vpn.nokey')));
+        }
+        return;
+    }
 
     // Beidseitig bestaetigt oder nur von einer Seite gesehen. Das ist die
     // ehrlichste Auskunft, die diese Karte ueber eine Kante geben kann: bis
@@ -306,6 +413,81 @@ export function showEdgeDetail(panel, ed, asMember) {
             wie ? t('edge.confidence.tip', { how: wie }) : t('edge.confidence.tip_plain')));
     }
     panel.appendChild(srcRow);
+
+    // ── Transit-Shadow ───────────────────────────────────────────────────────
+    // Diese LLDP-Kante wurde durch eine transparente Bridge / einen
+    // Fixed-Wireless-AP hindurch gemeldet: der Melder sieht den Nachbarn an
+    // einem Port, an dem auch der echte AP (und weitere Geraete) haengen. Das
+    // ist KEIN eigenes Kabel an diesem Port. Ehrlich benennen statt still
+    // verstecken — der Abschnitt sagt den Port, die Stufe und (stark) die
+    // wahrscheinliche echte Anbindung. Nur bei markierten Kanten.
+    // Nur bei aktivem Toggle: der Abschnitt gehoert zur Transit-Shadow-Ebene,
+    // und die ist opt-in. Aus bedeutet, die Karte zeichnet die Kante unveraendert
+    // — dann widerspraeche ein "Transit-Shadow"-Abschnitt im Panel der Karte.
+    // loadShadows() statt eines Flags am Element, damit refreshDetail() nach dem
+    // Umschalten den Abschnitt ein-/ausblendet (so der Toolbar-Kommentar).
+    if (!istManuell && !istGhost && !istStale && loadShadows()
+            && (d._transitShadow === 'weak' || d._transitShadow === 'strong')) {
+        section(panel, t('edge.shadow.sec'));
+        const stark = d._transitShadow === 'strong';
+        row(panel, t('edge.shadow.tier'), null,
+            pill(t(stark ? 'edge.shadow.strong' : 'edge.shadow.weak'),
+                 stark ? '#64748b' : '#94a3b8',
+                 t('edge.shadow.tip')));
+        if (d.shadowPort) {
+            row(panel, t('edge.shadow.port'), String(d.shadowPort));
+        }
+        if (stark && d.shadowVia) {
+            const via = ed.cy().getElementById(String(d.shadowVia));
+            const vlab = (via && via.length && via.data('label')) || String(d.shadowVia);
+            row(panel, t('edge.shadow.via'), null,
+                el('span', 'color:var(--nt-text,#0f172a)', vlab));
+        }
+        hint(panel, t(stark ? 'edge.shadow.hint_strong' : 'edge.shadow.hint_weak'));
+    }
+
+    // ── Beleg ────────────────────────────────────────────────────────────────
+    // Bis hierher stand im Panel, DASS eine Kante da ist — nicht, worauf sie
+    // beruht und wie alt der Beleg ist. Beides ist schon im Graphen: reporters
+    // sagt, welche Hosts den Nachbarn gemeldet haben, und jeder Knoten traegt
+    // sein last_seen (max lastclock). Die Kante ist nur so frisch wie der
+    // juengste Poll ihrer Melder — eine beidseitig bestaetigte Verbindung, deren
+    // beide Enden seit einer Stunde still sind, ist eben KEINE frische Auskunft.
+    // Pro Melder: sein Name, der Port, den er als sein Ende meldet, und das Alter.
+    // Beim Trunk weggelassen — die Member haben ihre eigenen Panels.
+    if (!istTrunk && Array.isArray(d.reporters) && d.reporters.length) {
+        section(panel, t('edge.sec.evidence'));
+        const nowSec = Date.now() / 1000;
+        const sId = String((s && s.id()) || ''), tId = String((tg && tg.id()) || '');
+        d.reporters.forEach(function(rid) {
+            rid = String(rid);
+            const node  = ed.cy().getElementById(rid);
+            const label = (node && node.length && node.data('label')) || rid;
+            // Der Port, den GENAU dieser Host als sein Kabelende meldet — nur
+            // wenn er einer der beiden Endpunkte ist (bei Ghost/Member nicht
+            // immer der Fall). Direkt aus d gelesen: pS/pT werden erst in der
+            // Ports-Section darunter als const deklariert, und ein Zugriff von
+            // hier oben liefe in die temporale Todeszone.
+            let port = '';
+            if (rid === sId) port = d.portSrc || ''; else if (rid === tId) port = d.portTgt || '';
+            const ls  = (node && node.length && node.data('last_seen')) || 0;
+            const age = fmtEvidenceAge(nowSec, ls);
+            const v = el('span', 'color:var(--nt-muted,#94a3b8);font-size:11px');
+            if (port) {
+                v.appendChild(el('span', 'color:var(--nt-text,#0f172a)', t('edge.evidence.port', { p: port })));
+                v.appendChild(document.createTextNode(' · '));
+            }
+            v.appendChild(document.createTextNode(age || t('edge.evidence.age.unknown')));
+            row(panel, label, null, v);
+        });
+        // Worauf die Zuordnung beruht — als sichtbarer Satz, nicht nur im
+        // Tooltip der Confidence-Pille. Dieselben Match-Texte wie dort.
+        if (d.matchKind) {
+            panel.appendChild(el('div',
+                'font-size:10px;color:var(--nt-muted,#94a3b8);line-height:1.4;margin-top:3px',
+                t('edge.evidence.basis', { how: t('edge.match.' + d.matchKind) })));
+        }
+    }
 
     // ── Ports ───────────────────────────────────────────────────────────────
     // A trunk has no port of its own — its members are listed below.

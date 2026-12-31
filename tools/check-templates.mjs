@@ -29,13 +29,15 @@
 // eine echte Fehlerklasse zuverlaessig faengt, ist mehr wert als eines, das
 // alles halb prueft.
 //
-// Fuenf Regeln, jede aus einem Fehler entstanden, der real passiert ist:
+// Sechs Regeln, jede aus einem Fehler entstanden, der real passiert ist:
 //   1. Jeder Gruppeneintrag braucht ein uuid.
 //   2. Derselbe Gruppenname braucht ueberall dasselbe uuid.
 //   3. Dasselbe uuid darf nur an EINEM Gruppennamen haengen.
 //   4. JEDES uuid in der Datei muss ein echtes UUIDv4 sein.
 //   5. Jeder `type:`-Wert muss eine echte Zabbix-Export-Konstante sein
 //      (Anlass TRAPPER-statt-TRAP in 5.5.42; die Regel steht weiter unten).
+//   6. Jeder `priority:`-Wert muss eine echte Trigger-Severity sein
+//      (Anlass INFORMATION-statt-INFO, f0f4379; die Regel steht weiter unten).
 //
 // Regel 4 ist die, die am laengsten unentdeckt blieb, und sie betrifft nicht
 // nur Gruppen. In den zwei kaputten Templates waren fuenf uuids von Hand
@@ -267,6 +269,54 @@ const PREPROC_TYPES = new Set([
     'SNMP_WALK_TO_JSON', 'SNMP_GET_VALUE',
 ]);
 
+// ── Regel 6 — das `priority`-Feld gegen die Trigger-Severity-Enum ────────
+//
+// Anlass: der nt.presence.ip_changed-Trigger trug `priority: INFORMATION`. Die
+// gueltige Zabbix-Export-Konstante heisst INFO —
+//
+//   Invalid tag "/zabbix_export/.../trigger(…)/priority":
+//   unexpected constant "INFORMATION".
+//
+// — aber kein Gate sah es: INFORMATION ist sauberes YAML und check-templates
+// pruefte Severities nicht. Eine Instanz war vor dem Tippfehler importiert
+// (Trigger dort INFO), nur ein Frisch-Import fiel darauf herein. f0f4379
+// reparierte den Wert, dieses Gate faengt die Klasse.
+//
+// BEWUSST ENG wie Regel 5: `priority:` steht in einem Template nur am Trigger
+// und immer als bares GROSS-Feld mit einer der sechs Konstanten. Kein anderer
+// Kontext fuehrt ein bares `priority:` mit diesen Werten, also trennt die Form
+// sauber, ohne Parser.
+const TRIGGER_PRIORITIES = new Set([
+    'NOT_CLASSIFIED', 'INFO', 'WARNING', 'AVERAGE', 'HIGH', 'DISASTER',
+]);
+
+/**
+ * Prueft jeden baren `priority:`-Wert (Trigger-Severity) gegen die Enum.
+ * Nur fuer templates/ — Dashboards fuehren kein Trigger-priority.
+ */
+function checkPriorities(file, text) {
+    const lines = text.split('\n');
+    const problems = [];
+
+    for (let i = 0; i < lines.length; i++) {
+        const code = lines[i].replace(/#.*$/, '');
+        const m = /^\s*priority:\s*([A-Z0-9_]+)\s*$/.exec(code);
+        if (m && !TRIGGER_PRIORITIES.has(m[1])) {
+            problems.push(
+                `unbekannte Trigger-Severity: ${m[1]} (Zeile ${i + 1}) — `
+                + `erlaubt: ${[...TRIGGER_PRIORITIES].join('/')}; Zabbix weist den Import ab`
+            );
+        }
+    }
+
+    if (problems.length) {
+        console.log(`  [FAIL] ${file}`);
+        for (const p of problems) console.log(`         ${p}`);
+        failures += problems.length;
+    }
+    return problems.length === 0;
+}
+
 /**
  * Prueft jeden `type:`-Wert einer Template-Datei gegen die passende Enum.
  * Nur fuer templates/ gedacht — Dashboard-Widgets fuehren eigene (klein
@@ -327,6 +377,20 @@ function checkTypes(file, text) {
         console.log(`  [FAIL] Selbsttest: erwartete 2 Funde (TRAPPER, BOGUS_STEP), bekam ${caught}`);
         failures++;
     }
+
+    // Regel 6: ein erfundener Severity-Name MUSS gemeldet werden, der echte
+    // Anlass (INFORMATION statt INFO) als Fall.
+    const before2 = failures;
+    const badPrio = 'triggers:\n  - expression: x\n    priority: INFORMATION\n';
+    console.log = (s) => quiet.push(s);
+    const okP = checkPriorities('<selbsttest>', badPrio);
+    console.log = realLog;
+    const caughtP = failures - before2;
+    failures = before2;
+    if (okP || caughtP !== 1) {
+        console.log(`  [FAIL] Selbsttest: erwartete 1 Fund (INFORMATION), bekam ${caughtP}`);
+        failures++;
+    }
 })();
 
 let seen = 0;
@@ -351,7 +415,7 @@ for (const dir of ['templates', 'dashboards']) {
 
         // Regel 5 (type-Enums) nur fuer Templates — Dashboards fuehren eigene
         // type-Werte (Widgets), die nicht gegen die Item-Enum gehoeren.
-        if (dir === 'templates') checkTypes(path, text);
+        if (dir === 'templates') { checkTypes(path, text); checkPriorities(path, text); }
 
         const r = checkGroups(path, text);
         if (r === null && fmt_ok) {

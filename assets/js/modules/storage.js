@@ -38,6 +38,10 @@ export const NT_PARLINKS_KEY   = 'nt_' + PFX + 'parlinks';
 // §9: Ghost-Knoten (unmatched LLDP-Nachbarn) ein-/ausblenden. Default AUS —
 // in Netzen mit vielen unbekannten Geraeten wuerde die Karte sonst zuwuchern.
 export const NT_GHOSTS_KEY     = 'nt_' + PFX + 'ghosts';
+// Stats-Band (KPI-Kacheln unter der Toolbar) ein-/ausblenden. Default AN —
+// wer mehr Kartenhoehe will, blendet es ueber das View-Menue aus. Anders als
+// die meisten Toggles: sichtbar ausser bei ausdruecklichem '0'.
+export const NT_STATSBAR_KEY   = 'nt_' + PFX + 'statsbar';
 
 // Geister-Modus: 'off' | 'infra' | 'all'.
 //
@@ -119,6 +123,80 @@ export function saveExpected(on) {
     try { localStorage.setItem(NT_EXPECTED_KEY, on ? '1' : '0'); } catch (e) {}
 }
 
+// Link-state-Guess-Overlay: erratene Switch-zu-Switch-Kabel (Traffic-Korrelation,
+// ueber viele Sender-Laeufe bestaetigt), die LLDP/CDP nicht melden. Default aus —
+// es sind GESCHAETZTE, bestaetigungspflichtige Kanten (gepunktet), die man bewusst
+// einblendet. Reines Overlay (wie nt:expect), kein Re-Render: AUS bleibt der
+// Graph unberuehrt, Pfad/Root-Cause sehen die Guess-Kante ohnehin nie.
+export const NT_GUESS_KEY = 'nt_' + PFX + 'guess';
+export function loadGuess() {
+    try { return localStorage.getItem(NT_GUESS_KEY) === '1'; } catch (e) { return false; }
+}
+export function saveGuess(on) {
+    try { localStorage.setItem(NT_GUESS_KEY, on ? '1' : '0'); } catch (e) {}
+}
+
+// Transit-Shadow-Overlay: LLDP-Kanten, die durch eine transparente Bridge /
+// einen Fixed-Wireless-AP hindurch gemeldet wurden (Fan-out am Port + FDB-
+// Transit). Default aus — ein Fan-out ist nicht immer eine Bridge (Hub,
+// Mehrfach-Nachbar am Monitor-Port), deshalb blendet man die Daempfung bewusst
+// ein. Reines Styling (die Klassifikation kommt fertig vom Backend), kein
+// Re-Render: AUS sieht die Karte aus wie bisher.
+export const NT_SHADOW_KEY = 'nt_' + PFX + 'shadow';
+export function loadShadows() {
+    try { return localStorage.getItem(NT_SHADOW_KEY) === '1'; } catch (e) { return false; }
+}
+export function saveShadows(on) {
+    try { localStorage.setItem(NT_SHADOW_KEY, on ? '1' : '0'); } catch (e) {}
+}
+
+// Unverbundene Hosts (kantenlos, kein LLDP/CDP) ausblenden. Default AUS: sie
+// werden normal gezeigt (als aufgeraeumtes Raster, unlinked-nodes.js), nur wer
+// das verbundene Gewebe isoliert sehen will, blendet sie ueber das View-Menue
+// weg. '1' = ausgeblendet.
+export const NT_UNLINKED_HIDE_KEY = 'nt_' + PFX + 'unlinkedhide';
+export function loadHideUnlinked() {
+    try { return localStorage.getItem(NT_UNLINKED_HIDE_KEY) === '1'; } catch (e) { return false; }
+}
+export function saveHideUnlinked(on) {
+    try { localStorage.setItem(NT_UNLINKED_HIDE_KEY, on ? '1' : '0'); } catch (e) {}
+}
+
+// Stats-Band: sichtbar, AUSSER der Nutzer hat es ausdruecklich auf '0' gesetzt
+// (Default AN, anders als die ueblichen Toggles). So aendert sich fuer den
+// Bestand nichts; nur wer es bewusst ausblendet, bekommt mehr Kartenhoehe.
+export function loadStatsBar() {
+    try { return localStorage.getItem(NT_STATSBAR_KEY) !== '0'; } catch (e) { return true; }
+}
+export function saveStatsBar(on) {
+    try { localStorage.setItem(NT_STATSBAR_KEY, on ? '1' : '0'); } catch (e) {}
+}
+
+// Auto-Refresh an/aus. Anders als die Overlay-Toggles ist der Default AN (das
+// Modul frischt von jeher alle 30s). Gemeldet aus dem Feld: der Zustand ueberlebte
+// keine Navigation — _ntRefreshOn lebte nur im Speicher, nach Seitenwechsel war
+// er wieder an. Wer Auto bewusst ausschaltet (z.B. um beim Reinzoomen nicht den
+// Viewport zu verlieren), will das persistiert. '0' = aus, sonst an.
+export const NT_REFRESH_KEY = 'nt_' + PFX + 'refresh';
+export function loadRefreshOn() {
+    try { return localStorage.getItem(NT_REFRESH_KEY) !== '0'; } catch (e) { return true; }
+}
+export function saveRefreshOn(on) {
+    try { localStorage.setItem(NT_REFRESH_KEY, on ? '1' : '0'); } catch (e) {}
+}
+
+// IP-Konflikt-/Impersonation-Overlay: markiert Knoten, auf deren IP eine fremde
+// MAC antwortet (dieselbe presence-Action, die den HIGH-Alarm feuert). Default
+// aus — es ist eine Sicherheits-/Diagnose-Ebene, die man bewusst einblendet;
+// reines Overlay (Halo + Detail), kein Re-Render des Graphen.
+export const NT_CONFLICTS_KEY = 'nt_' + PFX + 'conflicts';
+export function loadConflicts() {
+    try { return localStorage.getItem(NT_CONFLICTS_KEY) === '1'; } catch (e) { return false; }
+}
+export function saveConflicts(on) {
+    try { localStorage.setItem(NT_CONFLICTS_KEY, on ? '1' : '0'); } catch (e) {}
+}
+
 // FDB-abgeleitete Nachbarschaft: Switch-zu-Switch-Kanten aus der Forwarding-
 // Database, wo LLDP/CDP schweigt. Default aus — es sind GESCHAETZTE Kanten
 // (gestrichelt), die man bewusst einblendet; aus = sie sind gar nicht erst im
@@ -157,6 +235,17 @@ export function loadIp() {
 }
 export function saveIp(on) {
     try { localStorage.setItem(NT_IP_KEY, on ? '1' : '0'); } catch (e) {}
+}
+
+// VPN-Overlay: tag-deklarierte Tunnel (nt:vpn, src:['vpn']). Wie die L3-Toggles:
+// aus = gar nicht im Graphen, an = eingeblendet. Eigener Toggle, da logische
+// Ebene mit eigenem Risiko/Stil.
+export const NT_VPN_KEY = 'nt_' + PFX + 'vpn';
+export function loadVpn() {
+    try { return localStorage.getItem(NT_VPN_KEY) === '1'; } catch (e) { return false; }
+}
+export function saveVpn(on) {
+    try { localStorage.setItem(NT_VPN_KEY, on ? '1' : '0'); } catch (e) {}
 }
 
 // VLAN-Filter: die gewaehlte VLAN-ID als String, '' = alle (kein Filter).

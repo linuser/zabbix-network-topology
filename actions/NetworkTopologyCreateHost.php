@@ -191,7 +191,7 @@ class NetworkTopologyCreateHost extends NetworkTopologyController {
                     $fehler[] = [
                         'name'  => mb_substr($name, 0, 128),
                         'error' => mb_substr(implode('; ',
-                            array_column(get_and_clear_messages(), 'message'))
+                            array_column(get_and_clear_messages() ?: [], 'message'))
                             ?: _('Host creation failed.'), 0, 250),
                     ];
                     continue;

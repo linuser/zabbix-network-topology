@@ -1,0 +1,73 @@
+zabbix_export:
+  version: '7.0'
+  template_groups:
+    - uuid: 7df96b18c230490a9a0a9e2307226338
+      name: Templates/Network devices
+  templates:
+    - uuid: 22beeff52a2742d1af756fcbd0fb872f
+      template: 'NT Hardware Health by SNMP MikroTik'
+      name: 'NT Hardware Health by SNMP (MikroTik)'
+      description: |
+        The MikroTik counterpart to "NT Hardware Health by SNMP". MikroTik
+        (RouterOS) does NOT serve the standard ENTITY-SENSOR-MIB - its
+        temperature, voltage, fan and power-supply health live in the
+        MIKROTIK-MIB health branch (1.3.6.1.4.1.14988.1.1.3), as scalars. This
+        template feeds them into the SAME hardware-health channel of the
+        "Network Topology for Zabbix" frontend module, so the map shows the same
+        warning triangle, detail-panel section and "Hardware faults" KPI.
+
+        This is a SEPARATE channel from the Zabbix problem severity - a hardware
+        fault does NOT recolour the node's problem severity.
+
+        How a reading is judged (module side, MikrotikHealthParser):
+          - power-supply state (mtxrHlPowerSupplyState .15 / backup .16): a value
+            of 1 is OK, 0 or 2 is a FAULT (critical). This is the reliable
+            cross-device fault signal - a dead power supply.
+          - temperature (deci-degrees, scaled /10): graded against
+            {$NT.HW.TEMP.WARN/CRIT} (default 60/75 C), shared with the standard
+            template.
+          - voltage (decivolts, /10) and fan speed (rpm) are shown but NOT given a
+            numeric threshold - a passively cooled unit reports 0 rpm, and a
+            "good" voltage is device-specific.
+          - the device state is the worst of its readings.
+
+        What it needs from the device: the MIKROTIK-MIB health scalars under
+        1.3.6.1.4.1.14988.1.1.3 (temperature .5/.6/.7/.10/.11, voltage
+        .1-.4/.8, fan speed .17/.18, power-supply state .15/.16). Entry-level
+        boards (e.g. RB750) may expose none; then no badge appears. The same
+        scaling (/10 on temperature) the official "Mikrotik by SNMP" template
+        uses.
+
+        Link this to MikroTik devices; link the standard "NT Hardware Health by
+        SNMP" to everything else (do not link both to one host).
+      groups:
+        - name: Templates/Network devices
+      macros:
+        - macro: '{$NT.HW.INTERVAL}'
+          value: 5m
+          description: 'Polling interval of the health scalars. Temperature and fan readings move on the scale of minutes.'
+        - macro: '{$NT.HW.TEMP.WARN}'
+          value: '60'
+          description: 'Temperature warning threshold in degrees Celsius. A temperature at or above this reads as a warning (amber). Blank disables the warning level.'
+        - macro: '{$NT.HW.TEMP.CRIT}'
+          value: '75'
+          description: 'Temperature critical threshold in degrees Celsius. A temperature at or above this reads as a fault (red). Blank disables the critical level.'
+      items:
+        - uuid: b8d5636a525248bba325ecea7ec1f65d
+          name: 'Hardware: MikroTik health (SNMP walk)'
+          type: SNMP_AGENT
+          snmp_oid: 'walk[1.3.6.1.4.1.14988.1.1.3]'
+          key: nt.hw.mt.walk
+          delay: '{$NT.HW.INTERVAL}'
+          history: 1h
+          trends: '0'
+          value_type: TEXT
+          description: |
+            One SNMP walk of the MIKROTIK-MIB health branch. The module's
+            MikrotikHealthParser reads both sources it returns: the named
+            mtxrGauge table (.100.1.*, RouterOS 7) and the health scalars
+            (temperature, voltage, fan speed, power-supply state). When the gauge
+            table is populated it wins for temperature/voltage/fan (the scalar
+            counterparts are skipped to avoid duplicates); the power-supply state
+            scalar (.15/.16) is always read as the graded fault signal. Gauge
+            status(6) rows are shown but not graded (undocumented enum).

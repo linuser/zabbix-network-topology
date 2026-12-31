@@ -20,7 +20,7 @@ import { hideTip } from './modules/tooltip.js';
 import { destroyGroupHulls } from './modules/group-hulls.js';
 import { NT_TAB_KEY, loadLastGroups, saveLastGroups, loadPositions,
          setPositionErrorHandler, setPositionTruncatedHandler,
-         setLinkTruncatedHandler, setConflictHandler } from './modules/storage.js';
+         setLinkTruncatedHandler, setConflictHandler, loadRefreshOn } from './modules/storage.js';
 
 // Positionen werden optimistisch gespeichert: die Karte reagiert sofort, der
 // POST laeuft hinterher. Scheitert er, muss der Nutzer das erfahren — sonst
@@ -85,6 +85,7 @@ setPositionTruncatedHandler(function(n) {
 });
 import { setResolveAggregateCallback } from './modules/context-menu.js';
 import { setFocusRenderCallback } from './modules/focus-mode.js';
+import { restoreFromUrl } from './modules/deeplink.js';
 import { allowedTabs, setActiveTabGetter, setMgmtRerenderCallback, ensureBaseToolbar, initDarkMode,
          setGraphToolbarVisible } from './modules/tabs.js';
 import { renderTable, cleanupTable } from './modules/render-table.js';
@@ -186,7 +187,10 @@ setPresetsRenderCallback(render);
 // ── Globaler State ─────────────────────────────────────────────────────────
 // Auto-Refresh-On wird zwischen render-tech.js (Loop) und toolbar.js (Toggle)
 // geteilt — daher window-Scope.
-window._ntRefreshOn = (window._ntRefreshOn === undefined) ? true : window._ntRefreshOn;
+// Default aus dem Speicher (loadRefreshOn, Default an) — nicht mehr hart `true`,
+// damit ein bewusst abgeschaltetes Auto eine Navigation uebersteht. Ein bereits
+// im Speicher gesetzter Wert (Tabwechsel innerhalb derselben Seite) gewinnt.
+window._ntRefreshOn = (window._ntRefreshOn === undefined) ? loadRefreshOn() : window._ntRefreshOn;
 
 // History-Override: Wenn der History-Mode aktiv ist, ersetzen wir vor jedem
 // Tab-Render die Live-Severity/Probleme der Hosts mit den Werten zur
@@ -468,6 +472,13 @@ function init() {
                                    expected_links: data.expected_links || null, url: url };
             notifyTopoChanges(data.topo_changes);
             switchTab(_activeTab, wrap, data.nodes || [], data.edges || [], url);
+
+            // Teilbarer Diagnose-Link: nach dem ersten Tech-Render den Blick aus
+            // der URL wiederherstellen (Fokus + Zeit + Layer). Einmalig
+            // (restoreFromUrl hat einen eigenen Guard); nur auf dem Tech-Tab, wo
+            // Graph + Toolbar-Buttons existieren. Der Link setzt nt_tab=tech, der
+            // Empfaenger landet also ohnehin hier.
+            if (_activeTab === 'tech') restoreFromUrl();
 
             // Letzte Auswahl persistieren — nur wenn der Fetch tatsächlich
             // Hosts geliefert hat. Sonst speichern wir eine "tote" Auswahl

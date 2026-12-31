@@ -14,14 +14,31 @@ const TOAST_COLORS = {
 
 let _stack = null;
 
+// Der Toast-Stack und die Minimap teilten sich die Ecke unten rechts (beide
+// ~20/16px vom Rand) — ein Toast ueberdeckte die Minimap. Steht eine Minimap
+// (180x120 @ bottom:16) im DOM, hebt der Stack sich darueber (16+120+8). Sonst
+// (Tabelle/Mgmt oder kleine Graphen ohne Minimap) bleibt er unten. Per DOM-
+// Abfrage statt Import, damit toast.js abhaengigkeitsfrei bleibt; bei jedem
+// Toast neu bewertet, weil die Minimap nur im Technical-Tab existiert.
+function _positionStack() {
+    if (!_stack) return;
+    _stack.style.bottom = document.getElementById('nt-minimap') ? '144px' : '20px';
+}
+
+// Von aussen aufrufbar (minimap.js), wenn die Minimap angelegt wird: ein Toast
+// kann VOR der Minimap gefeuert haben (z.B. der Ghost-Filter-Hinweis bei Render),
+// dann stand der Stack noch unten und ueberdeckt die spaeter erscheinende Minimap.
+export function repositionToasts() { _positionStack(); }
+
 function _ensureStack() {
-    if (_stack && document.body.contains(_stack)) return _stack;
+    if (_stack && document.body.contains(_stack)) { _positionStack(); return _stack; }
     _stack = document.createElement('div');
     _stack.id = 'nt-toast-stack';
     _stack.style.cssText = 'position:fixed;bottom:20px;right:20px;z-index:10000;'
         + 'display:flex;flex-direction:column;gap:8px;pointer-events:none;'
         + 'max-width:380px';
     document.body.appendChild(_stack);
+    _positionStack();
     return _stack;
 }
 

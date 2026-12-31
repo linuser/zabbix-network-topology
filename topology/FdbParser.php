@@ -67,6 +67,15 @@ final class FdbParser {
             $ifx = $bp2if[$bport];
             return $if2name[$ifx] ?? (string) $ifx; // kein Name: ifIndex
         };
+        // Der STABILE Bezeichner unter dem Portnamen: der ifIndex. 'port' oben
+        // ist kosmetisch (ifName) und kann zwischen zwei Polls wechseln, wenn
+        // der ifName-Walk einmal aussetzt — dann faellt 'port' von "Gi1/0/8" auf
+        // "8" zurueck. Wer einen MAC-Move erkennt, vergleicht deshalb den
+        // ifIndex, nicht das Label. '' heisst: keine BasePort->ifIndex-Abbildung
+        // (dann ist 'port' die Bridge-Port-Nummer und bleibt wenigstens die).
+        $ifxOf = static function (int $bport) use ($bp2if): string {
+            return isset($bp2if[$bport]) ? (string) $bp2if[$bport] : '';
+        };
 
         $hits = [];
 
@@ -81,7 +90,8 @@ final class FdbParser {
                 continue;
             }
             $hits[] = ['hostid' => $hostid, 'mac' => $mac,
-                       'port' => $portOf((int) $val), 'ts' => $ts, 'vlan' => null];
+                       'port' => $portOf((int) $val), 'ifindex' => $ifxOf((int) $val),
+                       'ts' => $ts, 'vlan' => null];
         }
 
         // dot1q: die letzten 7 Zahlen sind VLAN + 6 MAC-Oktette.
@@ -97,7 +107,8 @@ final class FdbParser {
                     continue;
                 }
                 $hits[] = ['hostid' => $hostid, 'mac' => $mac,
-                           'port' => $portOf((int) $val), 'ts' => $ts, 'vlan' => $vlan];
+                           'port' => $portOf((int) $val), 'ifindex' => $ifxOf((int) $val),
+                           'ts' => $ts, 'vlan' => $vlan];
             }
         }
 

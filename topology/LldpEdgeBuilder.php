@@ -2008,7 +2008,12 @@ final class LldpEdgeBuilder {
      * Die Liste ist nach Laenge sortiert und bricht beim ersten Treffer ab —
      * sonst machte "ethernet" aus "gigabitethernet1/0/1" ein "gigabiteth...".
      */
-    private static function normPort(string $p): string {
+    // Public, damit TransitShadow denselben Normalisierer nutzt, statt ihn zu
+    // kopieren: der FDB-Transit-Port-Join haengt daran, dass "GigabitEthernet1/0/5"
+    // und "Gi1/0/5" denselben Schluessel ergeben. Eine Handkopie koennte still
+    // auseinanderlaufen (strong faellt dann lautlos auf weak) — eine Quelle
+    // schliesst das aus.
+    public static function normPort(string $p): string {
         $p = preg_replace('/\s+/', '', strtolower(trim($p)));
         $syn = [
             'tengigabitethernet'    => 'te',

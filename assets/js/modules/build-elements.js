@@ -447,12 +447,20 @@ export function buildNodeElements(nodes, perfMode) {
             // stack, aber die Whitelist liess es fallen, also zeichnete die Karte
             // nie ein Badge (erst beim echten Gerät aufgefallen).
             stack:        n.stack || null,
+            // Hardware-Gesundheit (NT Hardware Health by SNMP): {state, sensors[]}
+            // aus der ENTITY-SENSOR-MIB. state 0 ok / 1 warn / 2 crit (worst sensor);
+            // null, wo kein Sensor -> Karte zeichnet kein Glyph/Badge.
+            hw:           n.hw || null,
             // Custom-Links aus nt:link-Tags (Kontextmenü)
             links:        n.links || [],
             // SLA-Relevanz: haengt ein aktives Problem an einem Zabbix-Service?
             // KPI-Pille (Filter) und Detail-Panel-Badge lesen das.
             sla_relevant: !!n.sla_relevant,
             sla_services: n.sla_services || [],
+            // Service-Fokus-Mitgliedschaft aus nt:service-Tags. Panel zeigt den
+            // Dienst + "Show on map", der Service-Picker baut daraus die
+            // Label→Hosts-Umkehrung. Kein Backend-Parallelfeld noetig.
+            services:     n.services || [],
             pinned: false,   // wird nach cy-Init aus localStorage gesetzt
             note:   ''       // dito
         };
@@ -679,6 +687,32 @@ export function buildEdgeElements(edges, nodes) {
                         src: e.src || ['ip'], _isIpEdge: true,
                         reporters: _ipMutual ? [src, tgt] : [String(e.reporter || src)],
                         confirmed: _ipMutual }
+            });
+            return;
+        }
+
+        // VPN-Overlay-Kante (src:['vpn'], _type 'vpn'): tag-deklarierter Tunnel
+        // (nt:vpn), logisch wie OSPF/BGP/ARP — nur mit aktivem Toggle, und AUS
+        // heisst GAR NICHT bauen: kein Kabel, Pfad/Root-Cause/What-if sehen ihn
+        // nie (edge-class.js). Kein Traffic/Port (ein Tunnel hat keinen ifIndex).
+        // Immer beidseitig (beide Endpunkte als Host bekannt); kind='vpn' = Stil.
+        if (e._type === 'vpn') {
+            if (!window._ntVpnOn) return;
+            elements.push({
+                data: { id: e.id || ('vpn_' + i), source: src, target: tgt,
+                        kind: 'vpn', confidence: 'vpn', isLLDP: false,
+                        trafficIn: 0, trafficOut: 0, tLabel: '',
+                        portSrc: '', portTgt: '',
+                        // Inkrement 2: Tunnelstatus aus einem Status-Item
+                        // (nt:vpn=<Peer>/<key>). 'up'/'down' faerben die Kante
+                        // gruen/rot (render-tech-style); 'unknown' laesst sie lila.
+                        vpnStatus: e._vpnStatus || 'unknown',
+                        // Welche Status-Items die Faerbung treiben (je Endpunkt
+                        // mit Key): Schluessel, letzter Wert, Alter — fuers
+                        // Detail-Panel (edge-detail.js VPN-Zweig).
+                        vpnReadings: e._vpnReadings || [],
+                        src: e.src || ['vpn'], _isVpnEdge: true,
+                        reporters: [src, tgt], confirmed: true }
             });
             return;
         }
@@ -919,6 +953,16 @@ export function buildEdgeElements(edges, nodes) {
                     _isHistNew: e._histNew === true,
                     confirmed: e.confirmed === true,
                     reporters: e.reporters || [],
+                    // Transit-Shadow (TransitShadow serverseitig): diese LLDP-Kante
+                    // wurde durch eine transparente Bridge / einen Fixed-Wireless-AP
+                    // hindurch gemeldet. '' (keine), 'weak' oder 'strong'. transit-
+                    // shadow.js dimmt sie NUR mit aktivem Toggle; shadowVia nennt die
+                    // echte Anbindung (der AP), die das Panel zeigt und Inkrement 2
+                    // zum Umhaengen nutzt. Server entfernt nichts — ehrlich.
+                    _transitShadow: e.transit_shadow || '',
+                    shadowVia: e.shadow_via || '',
+                    shadowPort: e.shadow_port || '',
+                    shadowReporter: e.shadow_reporter || '',
                     // Wie sicher diese Kante ist (0-100) und WORAUF sie beruht.
                     // Bis 5.3 sah auf der Karte jede Verbindung gleich sicher
                     // aus, obwohl die eine von zwei Geraeten unabhaengig

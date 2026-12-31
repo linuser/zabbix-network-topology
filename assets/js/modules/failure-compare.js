@@ -20,6 +20,7 @@
 // DOM) und wird im Frontend-Gate getestet (tools/check-frontend.mjs).
 
 import { findRoots } from './whatif.js';
+import { countsAsCable, lldpLinkPairs } from './edge-class.js';
 import { t } from './i18n.js';
 import { saveFailureCompare } from './storage.js';
 import { edgeEnds, toIdSet } from './utils.js';
@@ -192,7 +193,13 @@ function _clearClasses(cy) {
 export function showFailureCompare(cy) {
     if (!cy) return { found: false };
 
-    var edges = cy.edges().map(function(e) {
+    // Nur echte Kabel in die Vergleichsrechnung: L3-Ebenen (OSPF/BGP/ARP) nie,
+    // FDB nur ohne LLDP-Zwilling — sonst erklaert der Vergleich einen Ausfall
+    // ueber eine Leitung, die es physisch nicht gibt (edge-class, 2026-12-16).
+    var _fcPairs = lldpLinkPairs(cy.edges().map(function(e) { return e.data(); }));
+    var edges = cy.edges().filter(function(e) {
+        return countsAsCable(e.data(), _fcPairs);
+    }).map(function(e) {
         return { id: e.id(), source: e.source().id(), target: e.target().id() };
     });
     var down = cy.nodes('[!isGroup]').filter(function(n) {

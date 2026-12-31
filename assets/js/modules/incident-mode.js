@@ -28,6 +28,7 @@
 import { toast } from './toast.js';
 import { t } from './i18n.js';
 import { findRoots } from './whatif.js';
+import { countsAsCable, lldpLinkPairs } from './edge-class.js';
 import { edgeEnds, toIdSet } from './utils.js';
 
 let _active = false;
@@ -178,7 +179,13 @@ export function showIncident(cy, hostId) {
         if (n.data('unavailable')) down.push(n.id());
     });
     var roots = findRoots(cy, false).map(function(r) { return r.id(); });
-    var edges = cy.edges().map(function(e) {
+    // Nur echte Kabel: L3-Ebenen nie, FDB nur ohne LLDP-Zwilling — sonst
+    // laeuft der Uplink-/Ursachenpfad ueber eine L3-Nachbarschaft statt ueber
+    // die Verkabelung (edge-class, 2026-12-16).
+    var _imPairs = lldpLinkPairs(cy.edges().map(function(e) { return e.data(); }));
+    var edges = cy.edges().filter(function(e) {
+        return countsAsCable(e.data(), _imPairs);
+    }).map(function(e) {
         return { id: e.id(), source: e.source().id(), target: e.target().id() };
     });
 

@@ -194,12 +194,50 @@ if (!window.NtTheme) {
     };
 }
 
+// ERZEUGT aus tools/widget-shared.js — dort bearbeiten, nicht hier.
+if (!window.NtPresence) {
+    window.NtPresence = (function () {
+        var cache = {};
+        var TTL   = 15000;
+
+        return function (groupids) {
+            var ids = (groupids || []).map(String).sort();
+            var key = ids.join(',');
+            var now = new Date().getTime();
+            var hit = cache[key];
+
+            if (hit && (now - hit.t) < TTL) {
+                return hit.p;
+            }
+
+            var params = new URLSearchParams();
+            params.append('action', 'network.topology.presence');
+            for (var i = 0; i < ids.length; i++) {
+                params.append('groupids[]', ids[i]);
+            }
+
+            var p = window.NtFetchJson('zabbix.php?' + params.toString(), {
+                credentials: 'same-origin',
+                headers: { 'X-Requested-With': 'XMLHttpRequest' }
+            });
+
+            p.catch(function () {
+                if (cache[key] && cache[key].p === p) { delete cache[key]; }
+            });
+
+            cache[key] = { t: now, p: p };
+            return p;
+        };
+    })();
+}
+
 class WidgetNetworkTopology extends CWidget {
 
     onInitialize() {
         this._cy           = null;
         this._nodes        = [];
         this._edges        = [];
+        this._conflictHosts = null;
         this._tab          = 'tech';
         this._libsOk       = false;
         this._nodeMap      = {};
@@ -405,16 +443,41 @@ class WidgetNetworkTopology extends CWidget {
                 if (data && data.error) { self._showMsg(String(data.error), true); return; }
                 self._nodes = (data && data.nodes) || [];
                 self._edges = (data && data.edges) || [];
-                self._render();
+                // IP-Konflikte (presence) best-effort: Opfer-Hosts markieren, der
+                // Mini-Graph bekommt denselben Fuchsia-Halo wie die Hauptkarte.
+                // Fehlt das nt.presence-Item oder scheitert die Action -> keine
+                // Markierung, nie ein harter Fehler. 15s-Cache wird mit der
+                // Insights-Kachel geteilt (window.NtPresence).
+                var finish = function () { self._render(); };
+                if (!window.NtPresence) { self._conflictHosts = null; finish(); return; }
+                return window.NtPresence(groupids).then(function (pres) {
+                    self._conflictHosts = self._victimsFromPresence(pres);
+                    finish();
+                }, function () { self._conflictHosts = null; finish(); });
             })
             .catch(function (err) { self._showMsg('Error: ' + err.message, true); });
+    }
+
+    // presence.impersonations -> { hostid(Opfer) -> true }. Nur Impersonationen
+    // tragen ein Opfer (symmetrische ip_conflicts nicht); die Markierung sitzt
+    // am Opfer-Knoten, wie auf der Hauptkarte (conflict-layer.js).
+    _victimsFromPresence(pres) {
+        var out = {};
+        if (!pres || pres.error || !pres.impersonations || !pres.impersonations.length) return out;
+        for (var i = 0; i < pres.impersonations.length; i++) {
+            var x = pres.impersonations[i] || {};
+            var victim = String(x.victim || '');
+            if (victim && x.ip) { out[victim] = true; }
+        }
+        return out;
     }
 
     _applyTheme() {
         // Farben + Severity-Skala frisch aus dem geteilten NtTheme: am
         // Canvas-Hintergrund gemessen (hell/dunkel), damit der Mini-Graph dem
         // Dashboard-Theme folgt statt fest hell zu zeichnen.
-        var p = window.NtTheme.palette(window.NtTheme.isDark(this._getCanvas() || this._target));
+        this._dark = window.NtTheme.isDark(this._getCanvas() || this._target);
+        var p = window.NtTheme.palette(this._dark);
         this._COL = {
             head:     p.head,
             border:   p.border,
@@ -661,7 +724,8 @@ class WidgetNetworkTopology extends CWidget {
                 id:           String(n.id),
                 label:        n.label || n.host,
                 bgImage:      self._makeSvgNode(n),
-                _unavailable: !!n.unavailable
+                _unavailable: !!n.unavailable,
+                _ipConflict:  !!(self._conflictHosts && self._conflictHosts[String(n.id)])
             }};
             // Position aus einem frueheren Lauf wiederverwenden: sonst wuerfelt
             // JEDER Dashboard-Refresh die Karte neu, weil der Nachlauf unten ein
@@ -744,6 +808,15 @@ class WidgetNetworkTopology extends CWidget {
                 // im Cluster optisch zurueckfallen
                 { selector: 'node[?_unavailable]', style: {
                     'opacity': 0.6
+                }},
+                // IP-Konflikt: eine fremde MAC beantwortet die IP dieses Hosts.
+                // Fuchsia-Halo wie auf der Hauptkarte (render-tech-style.js),
+                // theme-abhaengig. underlay-* liegt UNTER dem Icon und stoert das
+                // Node-Bild nicht.
+                { selector: 'node[?_ipConflict]', style: {
+                    'underlay-color':   self._dark ? '#e879f9' : '#c026d3',
+                    'underlay-opacity': 0.5,
+                    'underlay-padding': 9
                 }},
                 { selector: 'edge', style: {
                     'width': 2,

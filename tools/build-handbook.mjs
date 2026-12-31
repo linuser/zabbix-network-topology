@@ -29,18 +29,24 @@ const OUT_DIR = resolve(process.argv[2] || join(ROOT, 'build'));
 // dann die opt-in-Ansichten, zuletzt Betrieb + geteilte Karten. README (= Index)
 // und diese Datei bleiben aussen vor.
 const ORDER = [
-  { file: 'INSTALL.md',               id: 'install',  title: 'Installation' },
-  { file: 'LLDP-SETUP.md',            id: 'lldp',     title: 'LLDP & CDP edges' },
-  { file: 'VLAN-SETUP.md',            id: 'vlan',     title: 'VLAN view' },
-  { file: 'POE-SETUP.md',             id: 'poe',      title: 'Power over Ethernet' },
-  { file: 'STACK-SETUP.md',           id: 'stack',    title: 'Switch stacks' },
-  { file: 'STP-SETUP.md',             id: 'stp',      title: 'Loops & rings (STP)' },
-  { file: 'UNIFI-SETUP.md',           id: 'unifi',    title: 'UniFi gear' },
-  { file: 'PLAN-SETUP.md',            id: 'plan',     title: 'Floor plan & aerial' },
-  { file: 'FDB-SETUP.md',             id: 'fdb',      title: 'MAC / IP finder' },
-  { file: 'TOPO-HISTORY-SETUP.md',    id: 'topohist', title: 'Topology time-travel' },
-  { file: 'BLIND-SPOT-SETUP.md',      id: 'blind',    title: 'Blind-spot alerting' },
-  { file: 'SHARED-LAYOUT-HANDOFF.md', id: 'shared',   title: 'Shared layouts & permissions' },
+  { file: 'INSTALL.md',               id: 'install',   title: 'Installation' },
+  { file: 'LLDP-SETUP.md',            id: 'lldp',      title: 'LLDP & CDP edges' },
+  { file: 'LINKGUESS-SETUP.md',       id: 'linkguess', title: 'Link-state correlation' },
+  { file: 'VLAN-SETUP.md',            id: 'vlan',      title: 'VLAN view' },
+  { file: 'POE-SETUP.md',             id: 'poe',       title: 'Power over Ethernet' },
+  { file: 'OPTICAL-SETUP.md',         id: 'optical',   title: 'Optical metrics (SFP DDM)' },
+  { file: 'HW-SETUP.md',              id: 'hw',        title: 'Hardware health' },
+  { file: 'STACK-SETUP.md',           id: 'stack',     title: 'Switch stacks' },
+  { file: 'STP-SETUP.md',             id: 'stp',       title: 'Loops & rings (STP)' },
+  { file: 'SPOF-SETUP.md',            id: 'spof',      title: 'Chokepoints & redundancy (SPOF)' },
+  { file: 'UNIFI-SETUP.md',           id: 'unifi',     title: 'UniFi gear' },
+  { file: 'PLAN-SETUP.md',            id: 'plan',      title: 'Floor plan & aerial' },
+  { file: 'FDB-SETUP.md',             id: 'fdb',       title: 'MAC / IP finder' },
+  { file: 'SERVICE-FOCUS-SETUP.md',   id: 'service',   title: 'Service focus' },
+  { file: 'TOPO-HISTORY-SETUP.md',    id: 'topohist',  title: 'Topology time-travel' },
+  { file: 'PRESENCE-SETUP.md',        id: 'presence',  title: 'Presence & IP conflicts' },
+  { file: 'BLIND-SPOT-SETUP.md',      id: 'blind',     title: 'Blind-spot alerting' },
+  { file: 'SHARED-LAYOUT-HANDOFF.md', id: 'shared',    title: 'Shared layouts & permissions' },
 ];
 
 const VERSION = JSON.parse(readFileSync(join(ROOT, 'package.json'), 'utf8')).version || '';
@@ -101,10 +107,15 @@ const sections = ORDER.map((e) => {
 // Deutsche Fassung (docs/de/<name>.de.md) — nur anhaengen, wenn ALLE vorhanden
 // sind, damit ein halber Satz uebersetzter Guides kein lueckenhaftes Handbuch gibt.
 const DE_TITLE = {
-  install: 'Installation', lldp: 'LLDP- & CDP-Kanten', vlan: 'VLAN-Ansicht',
-  poe: 'Power over Ethernet', stack: 'Switch-Stacks', stp: 'Schleifen & Ringe (STP)',
+  install: 'Installation', lldp: 'LLDP- & CDP-Kanten',
+  linkguess: 'Link-Status-Korrelation', vlan: 'VLAN-Ansicht',
+  poe: 'Power over Ethernet', optical: 'Optische Messwerte (SFP DDM)',
+  hw: 'Hardware-Gesundheit',
+  stack: 'Switch-Stacks', stp: 'Schleifen & Ringe (STP)',
+  spof: 'Engpässe & Redundanz (SPOF)',
   unifi: 'UniFi-Geräte', plan: 'Grundriss & Luftbild', fdb: 'MAC-/IP-Finder',
-  topohist: 'Topologie-Zeitreise', blind: 'Blind-Fleck-Alarmierung',
+  service: 'Service-Fokus', topohist: 'Topologie-Zeitreise',
+  presence: 'Präsenz & IP-Konflikte', blind: 'Blind-Fleck-Alarmierung',
   shared: 'Geteilte Layouts & Rechte',
 };
 const sectionsDe = ORDER.map((e) => {

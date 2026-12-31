@@ -210,7 +210,8 @@ export function applyTrafficHeatmap(cy) {
         // darueber (Inline schlaegt Stylesheet) und machte alle vier slate-grau
         // — der Fund, der beim ersten echten IP/ARP-Paar live auffiel.
         var _kind = edge.data('kind');
-        if (_kind === 'fdb' || _kind === 'ospf' || _kind === 'bgp' || _kind === 'ip') return;
+        if (_kind === 'fdb' || _kind === 'ospf' || _kind === 'bgp' || _kind === 'ip'
+                || _kind === 'vpn') return;   // VPN-Tunnel: logisch, kein Traffic, eigener Stil
         // Same for an ageing edge: nothing measured, and its dotted style is
         // the statement. It matters most inside a LAG, where a failed member
         // must stand out from the live ones next to it.

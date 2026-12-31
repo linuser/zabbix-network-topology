@@ -30,6 +30,7 @@
 import { toast } from './toast.js';
 import { t } from './i18n.js';
 import { findRoots, reachable, highestDegree } from './whatif.js';
+import { countsAsCable, lldpLinkPairs } from './edge-class.js';
 
 let _active = false;
 
@@ -75,6 +76,12 @@ export function runRootCause(cy, verbose) {
     const baseline = reachable(cy, roots, null);
     const alive    = reachable(cy, roots, down);
 
+    // Frontier- und Totzone-Durchlauf laufen (anders als reachable) ueber die
+    // rohen connectedEdges — hier dasselbe Kabel-Kriterium anlegen, sonst
+    // zaehlt eine L3-/FDB-Kante als Nachbarschaft und erzeugt falsche
+    // Ursachen/Opfer (edge-class, 2026-12-16).
+    const _cablePairs = lldpLinkPairs(cy.edges().map(function(e) { return e.data(); }));
+
     // Ursachen: offline + in Baseline + (Frontier oder selbst Root)
     const rootIds = {};
     roots.forEach(function(r) { rootIds[r.id()] = true; });
@@ -85,6 +92,7 @@ export function runRootCause(cy, verbose) {
         let frontier = !!rootIds[id];
         if (!frontier) {
             n.connectedEdges().forEach(function(e) {
+                if (!countsAsCable(e.data(), _cablePairs)) return;
                 const nb = e.source().id() === id ? e.target().id() : e.source().id();
                 if (alive[nb]) frontier = true;
             });
@@ -120,6 +128,7 @@ export function runRootCause(cy, verbose) {
                 comp.problems += node.data('problems') || 0;
             }
             node.connectedEdges().forEach(function(e) {
+                if (!countsAsCable(e.data(), _cablePairs)) return;
                 const nb = e.source().id() === cur ? e.target().id() : e.source().id();
                 if (deadZone[nb] && compOf[nb] === undefined) {
                     compOf[nb] = ci;

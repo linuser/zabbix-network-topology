@@ -191,3 +191,47 @@ if (!window.NtWidgetData) {
         };
     })();
 }
+
+// window.NtPresence — geteilter Zugriff auf network.topology.presence
+// (IP-Konflikte / Impersonation je Hostgruppe). Dasselbe Cache-Muster wie
+// NtWidgetData (15 s, Schluessel = sortierte groupids), damit mehrere Kacheln
+// auf einem Dashboard sich EINEN presence-Fetch teilen statt je einen zu
+// feuern. Geht nur in die zwei Widgets, die den Konflikt zeigen: die Karte
+// (widget, Halo am Opfer) und Insights (Zahl). Antwort: { counts, impersonations,
+// ip_conflicts, ... } — der Aufrufer liest counts.ip_conflicts bzw. die
+// impersonations[].victim. ES5, wie alles in widget*/.
+if (!window.NtPresence) {
+    window.NtPresence = (function () {
+        var cache = {};
+        var TTL   = 15000;
+
+        return function (groupids) {
+            var ids = (groupids || []).map(String).sort();
+            var key = ids.join(',');
+            var now = new Date().getTime();
+            var hit = cache[key];
+
+            if (hit && (now - hit.t) < TTL) {
+                return hit.p;
+            }
+
+            var params = new URLSearchParams();
+            params.append('action', 'network.topology.presence');
+            for (var i = 0; i < ids.length; i++) {
+                params.append('groupids[]', ids[i]);
+            }
+
+            var p = window.NtFetchJson('zabbix.php?' + params.toString(), {
+                credentials: 'same-origin',
+                headers: { 'X-Requested-With': 'XMLHttpRequest' }
+            });
+
+            p.catch(function () {
+                if (cache[key] && cache[key].p === p) { delete cache[key]; }
+            });
+
+            cache[key] = { t: now, p: p };
+            return p;
+        };
+    })();
+}

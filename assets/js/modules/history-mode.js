@@ -37,6 +37,7 @@ let _playTimer = null;
 let _playSpeed = 1;     // 1x = 1 Step pro Sekunde
 let _eventsCache = null;       // { from, to, events, fetchedAt }
 let _currentTs = 0;            // aktueller Cursor-Timestamp
+let _pendingTargetTs = 0;      // Deeplink-Ziel: Cursor nach dem Laden hierhin setzen
 let _liveRefreshPauseFn = null;  // Callback um Live-Refresh zu pausieren
 let _liveRefreshResumeFn = null;
 let _renderFn = function() {};
@@ -236,6 +237,19 @@ async function refreshTopo(at) {
 // Public — wird vom Render-Code aufgerufen (render-tech, render-mgmt etc.)
 // um die History-Severities anzuwenden.
 export function isHistoryActive() { return _active; }
+
+// Fuer den teilbaren Diagnose-Link (deeplink.js): aktueller Cursor-Zeitpunkt,
+// 0 wenn der History-Modus aus ist.
+export function getTs() { return _active ? _currentTs : 0; }
+
+// Deeplink-Wiederherstellung: History aktivieren und auf T springen. Waehlt das
+// kleinste Range-Preset, das T abdeckt; den Cursor setzt applyRange nach dem
+// Laden ueber _pendingTargetTs. No-op, wenn schon aktiv oder kein T.
+export function restoreHistoryTs(ts) {
+    ts = ts | 0;
+    if (!ts || _active) return;
+    activate(ts);
+}
 export function getHistorySeverities() {
     if (!_active) return null;
     return computeSeveritiesAt(_currentTs);
@@ -358,6 +372,14 @@ async function applyRange(rangeSec) {
     }
     _eventsCache = data;
     _currentTs = data.to;     // Start am Ende des Range
+    // Deeplink-Ziel: Cursor auf T setzen, sofern es ins geladene Fenster faellt
+    // (sonst bleibt der Startwert data.to). Einmalig — danach zuruecksetzen.
+    if (_pendingTargetTs) {
+        if (_pendingTargetTs >= data.from && _pendingTargetTs <= data.to) {
+            _currentTs = _pendingTargetTs;
+        }
+        _pendingTargetTs = 0;
+    }
     setSliderRange();
     updateTimeLabel();
     _renderFn();
@@ -499,7 +521,7 @@ function buildBar() {
     return bar;
 }
 
-function activate() {
+function activate(targetTs) {
     if (_active) return;
     _active = true;
 
@@ -512,7 +534,23 @@ function activate() {
     if (!_bar) _bar = buildBar();
     topbar.parentNode.insertBefore(_bar, topbar.nextSibling);
 
-    // Default-Range laden
+    // Deeplink-Ziel (restoreHistoryTs): das kleinste Range-Preset waehlen, das
+    // T abdeckt, und den Cursor nach dem Laden dorthin setzen (applyRange zieht
+    // _pendingTargetTs). Liegt T vor dem groessten Preset, den groessten nehmen
+    // und spaeter clampen.
+    targetTs = targetTs | 0;
+    if (targetTs && _rangeSel) {
+        _pendingTargetTs = targetTs;
+        const needed = Math.floor(Date.now() / 1000) - targetTs;
+        let pick = null;
+        RANGE_PRESETS.forEach(function(r) {
+            if (r.sec >= needed && (pick === null || r.sec < pick)) pick = r.sec;
+        });
+        if (pick === null) pick = RANGE_PRESETS[RANGE_PRESETS.length - 1].sec;
+        _rangeSel.value = String(pick);
+    }
+
+    // Default-Range (oder das oben gewaehlte) laden
     applyRange(parseInt(_rangeSel.value, 10));
 
     // Toggle-Button visuell aktiv markieren
@@ -533,6 +571,7 @@ function deactivate() {
     _bar = null; _slider = null; _timeLabel = null; _rangeSel = null; _playBtn = null;
     _eventsCache = null;
     _currentTs = 0;
+    _pendingTargetTs = 0;
     // Topologie-Zeitreise zuruecksetzen; der Render unten (mit isHistoryActive()
     // == false) raeumt die injizierten Geisterkanten wieder aus der Kantenliste.
     _topoDiff = null; _topoAvailable = false; _topoSnapTs = [];

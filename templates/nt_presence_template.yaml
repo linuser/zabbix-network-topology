@@ -1,0 +1,110 @@
+zabbix_export:
+  version: '7.0'
+  template_groups:
+    - uuid: 79f31eeab03146229b1e019097fad672
+      name: Templates
+  templates:
+    - uuid: 73a0b12b5a8046f793fcc76fd81912dd
+      template: 'NT Presence'
+      name: 'NT Presence'
+      description: |
+        Receives device-presence incidents from the Network Topology module
+        via zabbix_sender (tools/nt-presence-sender.sh as a cron job).
+
+        The items are trappers - the sender pushes, per poll:
+          nt.presence.conflicts   IP conflicts right now (one IP, >=2 MACs),
+                                   scoped PER HOST GROUP (the same private IP
+                                   across sites is not a conflict)
+          nt.presence.moved        MACs that changed port/switch since last poll
+          nt.presence.ip_changed   MACs whose IP changed
+          nt.presence.new          newly seen MACs (metric only, no trigger -
+                                   adds up fast on DHCP client networks)
+          nt.presence.text         human-readable list of all of the above
+
+        An IP conflict is the headline: two devices claiming one address break
+        connectivity for both. It fires HIGH and recovers on the next clean
+        poll. The MAC/IP detail in nt.presence.text is customer data and lives
+        only in this instance's history.
+      groups:
+        - name: Templates
+      items:
+        - uuid: 97b5cc0cc28e4b889bcc6b5006b90eb0
+          name: 'NT: IP conflicts (one IP, several MACs) per group'
+          type: TRAP
+          key: nt.presence.conflicts
+          value_type: UNSIGNED
+          history: 31d
+          trends: 365d
+          description: 'Number of IPs currently claimed by two or more MACs within a host group.'
+          triggers:
+            - uuid: c25a70cb1d574aaeb1c1f1152b4e9104
+              # Der Trigger-Host ist strukturell der Trapper-Host ("Zabbix server"),
+              # nicht der betroffene. Das Wo/Wer/Was steht in nt.presence.text.
+              # Damit es in die Benachrichtigung kommt (event_name -> {EVENT.NAME}),
+              # MUSS der Text-Item im Ausdruck referenziert sein - Zabbix erlaubt im
+              # event_name nur Items aus dem Problem-/Recovery-Ausdruck. Deshalb die
+              # Klausel `nodata(...)>=0`: sie ist IMMER wahr und NIE unbekannt (nodata
+              # liefert 0/1), koppelt also die Alarmierung NICHT an den Detail-Item
+              # (gefeuert wird nur von conflicts>0), bringt ihn aber als {ITEM.LASTVALUE2}
+              # in Name/opdata. Ein nacktes `and <text><>""` waere falsch: ginge der
+              # Text-Push mal verloren, wuerde der HIGH-Konflikt-Alarm still ausbleiben.
+              expression: 'last(/NT Presence/nt.presence.conflicts)>0 and nodata(/NT Presence/nt.presence.text,30m)>=0'
+              name: 'IP conflict detected: {ITEM.LASTVALUE1} address(es)'
+              event_name: 'IP conflict: {ITEM.LASTVALUE2}'
+              opdata: '{ITEM.LASTVALUE2}'
+              priority: HIGH
+              description: 'One IP is claimed by two or more MACs in the same host group - see nt.presence.text.'
+              manual_close: 'YES'
+        - uuid: 1c1734d4710d40f2b66ee95c799a9393
+          name: 'NT: MAC moves since last poll'
+          type: TRAP
+          key: nt.presence.moved
+          value_type: UNSIGNED
+          history: 31d
+          trends: 365d
+          description: 'MACs that changed access port or switch since the last poll.'
+          triggers:
+            - uuid: 52ed7292a0094e6c964ca297538cc488
+              expression: 'last(/NT Presence/nt.presence.moved)>0 and nodata(/NT Presence/nt.presence.text,30m)>=0'
+              name: 'Device(s) moved: {ITEM.LASTVALUE1} MAC(s) changed port'
+              event_name: 'MAC move: {ITEM.LASTVALUE2}'
+              opdata: '{ITEM.LASTVALUE2}'
+              priority: WARNING
+              description: 'A MAC appeared on a different port/switch - a replug, or a device that roamed. See nt.presence.text.'
+              manual_close: 'YES'
+        - uuid: dab680229bb1434085ef734e7f5b3859
+          name: 'NT: MAC IP changes since last poll'
+          type: TRAP
+          key: nt.presence.ip_changed
+          value_type: UNSIGNED
+          history: 31d
+          trends: 365d
+          description: 'MACs whose IP address changed since the last poll.'
+          triggers:
+            - uuid: 12476f056ad74fa389f1cc9d90d13f14
+              expression: 'last(/NT Presence/nt.presence.ip_changed)>0 and nodata(/NT Presence/nt.presence.text,30m)>=0'
+              name: 'Device(s) re-addressed: {ITEM.LASTVALUE1} MAC(s) changed IP'
+              event_name: 'IP change: {ITEM.LASTVALUE2}'
+              opdata: '{ITEM.LASTVALUE2}'
+              priority: INFO
+              description: 'A MAC is now seen with a different IP. See nt.presence.text.'
+              manual_close: 'YES'
+        - uuid: fc53171cd9fa471584aa85d6ad23844d
+          name: 'NT: newly seen MACs since last poll'
+          type: TRAP
+          key: nt.presence.new
+          value_type: UNSIGNED
+          history: 31d
+          trends: 365d
+          description: |
+            Number of MACs seen now but not in the last poll. Metric only, no
+            trigger by default - on a DHCP client network this is noisy. Add a
+            trigger yourself if your network is stable enough to want one.
+        - uuid: 1953d8b09782432393b57d26bff931e5
+          name: 'NT: Presence incident details'
+          type: TRAP
+          key: nt.presence.text
+          value_type: TEXT
+          history: 31d
+          trends: '0'
+          description: 'Human-readable list ("! IP ...", "~ mac moved ...", "@ mac re-addressed ...", "+ N new"), "-" if none. Contains MACs/IPs (customer data).'

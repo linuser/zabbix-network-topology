@@ -37,7 +37,11 @@ export function isProxyViewActive() { return _active; }
 //   blindHosts:  [id]    Hosts, deren Mess-Richtung offline ist
 //   blindVantages: [key] Richtungen (Proxys/Gruppen), die offline sind
 // }
-export function analyseVantage(nodes) {
+export function analyseVantage(nodes, nowSec, staleS) {
+    // nowSec/staleS optional (Default jetzt / 300 s) — so bleibt der bestehende
+    // Aufruf analyseVantage(nodes) in Test und UI unveraendert gueltig.
+    if (nowSec === undefined) nowSec = Date.now() / 1000;
+    if (staleS === undefined) staleS = 300;
     var vantages = {};
     (nodes || []).forEach(function(n) {
         var key, label, kind, online;
@@ -55,13 +59,23 @@ export function analyseVantage(nodes) {
             key = 'server'; label = t('pv.server'); kind = 'server'; online = null;
         }
         if (!vantages[key]) {
-            vantages[key] = { key: key, label: label, kind: kind, online: online, hosts: [] };
+            vantages[key] = { key: key, label: label, kind: kind, online: online, hosts: [], fresh: 0, waiting: 0 };
         }
         // Eine offline-Meldung fuer die Richtung gewinnt (false ueber null/true):
         // sieht EIN Host sie als blind, ist die Richtung blind.
         if (online === false) vantages[key].online = false;
         else if (vantages[key].online !== false && online === true) vantages[key].online = true;
         vantages[key].hosts.push(String(n.id));
+        // Erholungs-Signal: ein Host hinter einem Online-Proxy, der noch stale
+        // ist, hat seit dessen Rueckkehr noch nicht neu gemeldet ("wartet"). Das
+        // last_seen (max lastclock) traegt jeder Knoten schon. Ohne last_seen
+        // zaehlt der Host weder frisch noch wartend — eine Vermutung waere hier
+        // schlimmer als keine Angabe.
+        var _ls = +n.last_seen || 0;
+        if (_ls > 0) {
+            if ((nowSec - _ls) > staleS) vantages[key].waiting++;
+            else vantages[key].fresh++;
+        }
     });
 
     var keys = Object.keys(vantages);
@@ -80,7 +94,17 @@ export function analyseVantage(nodes) {
         }
     });
 
-    return { vantages: vantages, order: keys, blindHosts: blindHosts, blindVantages: blindVantages };
+    // Erholung: Richtungen, die ONLINE sind (nicht blind), aber noch Hosts ohne
+    // frische Daten haben — der Standort wird nach der Rueckkehr schrittweise
+    // wieder sichtbar. Nach Zahl der Wartenden sortiert (groesste zuerst).
+    var recovering = [];
+    keys.forEach(function(k) {
+        if (vantages[k].online === true && vantages[k].waiting > 0) recovering.push(k);
+    });
+    recovering.sort(function(a, b) { return vantages[b].waiting - vantages[a].waiting; });
+
+    return { vantages: vantages, order: keys, blindHosts: blindHosts,
+             blindVantages: blindVantages, recovering: recovering };
 }
 
 // Stabile Farbe je Mess-Richtung: gleicher Schluessel -> gleicher Farbton, damit
@@ -129,7 +153,8 @@ export function applyProxyView(cy) {
             proxy_name: n.data('proxy_name'),
             proxy_group_name: n.data('proxy_group_name'),
             proxy_online: n.data('proxy_online'),
-            proxy_group_online: n.data('proxy_group_online')
+            proxy_group_online: n.data('proxy_group_online'),
+            last_seen: n.data('last_seen')
         };
     });
     var r = analyseVantage(nodes);
@@ -196,6 +221,22 @@ function _banner(r, cy) {
         hint.style.cssText = 'opacity:0.95;border-left:1px solid rgba(255,255,255,0.35);padding-left:12px';
         hint.textContent = t('pv.blind', { n: r.blindHosts.length, where: labels });
         b.appendChild(hint);
+    }
+
+    // Erholung: ein Proxy ist wieder online, aber noch nicht alle seine Hosts
+    // haben seitdem gemeldet. "<label> frisch/gesamt" je Richtung (bis zu zwei,
+    // sonst "+N"), plus die Gesamtzahl der Wartenden.
+    if (r.recovering && r.recovering.length) {
+        var rl = r.recovering.slice(0, 2).map(function(k) {
+            var v = r.vantages[k];
+            return v.label + ' ' + v.fresh + '/' + (v.fresh + v.waiting);
+        });
+        if (r.recovering.length > 2) rl.push('+' + (r.recovering.length - 2));
+        var totalWaiting = r.recovering.reduce(function(s, k) { return s + r.vantages[k].waiting; }, 0);
+        var rh = document.createElement('span');
+        rh.style.cssText = 'opacity:0.95;border-left:1px solid rgba(255,255,255,0.35);padding-left:12px';
+        rh.textContent = t('pv.recovering', { n: totalWaiting, list: rl.join(', ') });
+        b.appendChild(rh);
     }
 
     var btn = document.createElement('button');

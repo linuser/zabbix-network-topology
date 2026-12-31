@@ -27,6 +27,7 @@
 
 import { toast } from './toast.js';
 import { t } from './i18n.js';
+import { countsAsCable, lldpLinkPairs } from './edge-class.js';
 
 let _simulated = new Set();   // host-ids die als ausgefallen gelten
 
@@ -84,6 +85,8 @@ export function highestDegree(cy, excludeSimulated) {
 export function reachable(cy, roots, blocked, ohneManuelle) {
     const visited = {};
     const queue = [];
+    // LLDP-Kabel-Paare einmal vorab — fuer den FDB-dedupe in countsAsCable.
+    const _cablePairs = lldpLinkPairs(cy.edges().map(function(e) { return e.data(); }));
     roots.forEach(function(n) {
         if (blocked && blocked.has(n.id())) return;
         visited[n.id()] = true;
@@ -92,6 +95,13 @@ export function reachable(cy, roots, blocked, ohneManuelle) {
     while (queue.length) {
         const cur = queue.shift();
         cy.getElementById(cur).connectedEdges().forEach(function(edge) {
+            // KEINE L3-/FDB-Ebene als Weg (edge-class, 2026-12-16). OSPF/BGP/
+            // ARP sind reine L3-Nachbarschaften — ueber sie waere ein Host
+            // "erreichbar", obwohl das Kabel darunter weg ist. FDB zaehlt nur
+            // dort, wo kein LLDP-Kabel dasselbe Paar meldet. Vor dem
+            // hosts-Block: fuer eine hosts-Kante liefert countsAsCable true,
+            // der gerichtete hosts-Fall unten bleibt also unveraendert.
+            if (!countsAsCable(edge.data(), _cablePairs)) return;
             // NUR ueber Netzwege laufen.
             //
             // connectedEdges() liefert ALLE Kanten, auch die aus nt:parent

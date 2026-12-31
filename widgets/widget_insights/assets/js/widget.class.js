@@ -176,11 +176,49 @@ if (!window.NtWidgetData) {
     })();
 }
 
+// ERZEUGT aus tools/widget-shared.js — dort bearbeiten, nicht hier.
+if (!window.NtPresence) {
+    window.NtPresence = (function () {
+        var cache = {};
+        var TTL   = 15000;
+
+        return function (groupids) {
+            var ids = (groupids || []).map(String).sort();
+            var key = ids.join(',');
+            var now = new Date().getTime();
+            var hit = cache[key];
+
+            if (hit && (now - hit.t) < TTL) {
+                return hit.p;
+            }
+
+            var params = new URLSearchParams();
+            params.append('action', 'network.topology.presence');
+            for (var i = 0; i < ids.length; i++) {
+                params.append('groupids[]', ids[i]);
+            }
+
+            var p = window.NtFetchJson('zabbix.php?' + params.toString(), {
+                credentials: 'same-origin',
+                headers: { 'X-Requested-With': 'XMLHttpRequest' }
+            });
+
+            p.catch(function () {
+                if (cache[key] && cache[key].p === p) { delete cache[key]; }
+            });
+
+            cache[key] = { t: now, p: p };
+            return p;
+        };
+    })();
+}
+
 class WidgetNetworkTopologyInsights extends CWidget {
 
     onInitialize() {
         this._groupids = [];
         this._data     = null;
+        this._presence = null;
         this._active   = false;
         this._SEV_COL = ['#22c55e', '#06b6d4', '#f59e0b', '#f97316', '#ef4444', '#991b1b'];
         this._SEV_LBL = ['OK', 'Info', 'Warning', 'Average', 'High', 'Disaster'];
@@ -251,7 +289,15 @@ class WidgetNetworkTopologyInsights extends CWidget {
         return window.NtWidgetData(this._groupids).then(function (data) {
             if (data && data.error) { self._msg(String(data.error)); return; }
             self._data = data || {};
-            self._render();
+            // IP-Konflikte (presence) best-effort dazu: fehlt das nt.presence-
+            // Item oder scheitert die Action, bleibt self._presence leer und die
+            // Kachel rendert ohne die Konflikt-Zeile — nie ein harter Fehler.
+            var done = function () { self._render(); };
+            if (!window.NtPresence) { self._presence = null; done(); return; }
+            return window.NtPresence(self._groupids).then(function (p) {
+                self._presence = (p && !p.error) ? p : null;
+                done();
+            }, function () { self._presence = null; done(); });
         }).catch(function (err) {
             self._msg('Error: ' + ((err && err.message) || err));
         });
@@ -343,6 +389,15 @@ class WidgetNetworkTopologyInsights extends CWidget {
 
         // 2) Auffaelligkeiten — nur was wirklich anliegt.
         var anomalies = [];
+        // IP-Konflikt zuerst: eine fremde MAC beantwortet die IP eines Hosts
+        // (Impersonation/Fehlkonfiguration). Fuchsia wie der Karten-Halo, theme-
+        // abhaengig. counts.ip_conflicts deckt symmetrische Konflikte UND
+        // Impersonationen (wie der Alarm).
+        var nConf = (this._presence && this._presence.counts && this._presence.counts.ip_conflicts) || 0;
+        if (nConf) {
+            var darkC = !!(window.NtTheme && window.NtTheme.isDark(this._target));
+            anomalies.push({ t: nConf + ' IP conflict' + (nConf === 1 ? '' : 's'), c: darkC ? '#e879f9' : '#c026d3' });
+        }
         if (r.stpChurn)   anomalies.push({ t: r.stpChurn + ' STP unstable', c: this._COL.warning });
         if (r.bcastStorm) anomalies.push({ t: r.bcastStorm + ' broadcast storm', c: this._COL.critical });
         if (r.macFlap)    anomalies.push({ t: r.macFlap + ' MAC flapping', c: this._COL.critical });

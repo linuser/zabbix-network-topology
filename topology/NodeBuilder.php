@@ -62,6 +62,9 @@ final class NodeBuilder {
         $host_vlan          = $metrics['vlan'] ?? [];
         // Switch-Stack je Host (hid => {members, failed|null}); nur Stacks drin.
         $host_stack         = $metrics['stack'] ?? [];
+        // Hardware-Gesundheit je Host (hid => {state, sensors[]}); nur Hosts mit
+        // ENTITY-SENSOR-Daten. state 0 ok / 1 warn / 2 crit; Badge/Glyph/KPI.
+        $host_hw            = $metrics['hw'] ?? [];
         // STP-Portzustaende je Host (ifIndex => state). Fuer das Node-Flag
         // "blockt dieser Host IRGENDWO einen Port" — das trennt eine echte
         // Loop-Gefahr von Redundanz, die STP auf einem Link bremst, den die
@@ -101,6 +104,7 @@ final class NodeBuilder {
         $host_icon_override = $tags['icon_override'];
         $host_show_keys     = $tags['show_keys'];
         $host_links         = $tags['links'];
+        $host_service       = $tags['service'] ?? [];   // hid => ['Webshop', ...] (nt:service)
 
         $host_severity      = $problems['severity'];
         $host_problems      = $problems['problems'];
@@ -364,6 +368,11 @@ final class NodeBuilder {
                 // Member (ENTITY-STATE-MIB, null wenn nicht gemeldet). null, wo
                 // der Host kein Stack ist -> Frontend zeichnet dann kein Badge.
                 'stack'       => $host_stack[$hid] ?? null,
+                // Hardware-Gesundheit (NT Hardware Health by SNMP): {state,
+                // sensors[]} aus der ENTITY-SENSOR-MIB. null, wo kein Sensor ->
+                // Frontend zeichnet kein Badge/Glyph. Temperatur ist hier noch
+                // ungewertet; NetworkTopologyData benotet sie mit den Makros.
+                'hw'          => $host_hw[$hid] ?? null,
                 // UniFi-Client-Endgeraet (Template „… - Client")? Steuert Karte
                 // (Default ausgeblendet, Klick-Fokus) und Kategorie in den Views.
                 'is_client'   => $is_client,
@@ -383,6 +392,9 @@ final class NodeBuilder {
                 // weg und das Frontend liest ein leeres []/false.
                 'sla_relevant' => isset($host_sla[(string) $hid]),
                 'sla_services' => $host_sla[(string) $hid] ?? [],
+                // Service-Fokus-Mitgliedschaft aus nt:service-Tags. Nur gesetzt,
+                // wenn der Host einem Dienst zugeordnet ist; sonst leeres [].
+                'services'     => $host_service[$hid] ?? [],
             ];
         }
 

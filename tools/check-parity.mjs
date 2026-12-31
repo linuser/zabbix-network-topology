@@ -178,6 +178,11 @@ const BLOCKS = [
       files: [...VIER, 'widgets/widget_items/assets/js/widget.class.js', 'widgets/widget_faceplate/assets/js/widget.class.js'] },
     { name: 'NtWidgetData', re: /if \(!window\.NtWidgetData\) \{[\s\S]*?\n\}\n/,
       files: VIER },
+    // NtPresence: nur Karte + Insights zeigen den IP-Konflikt. Dieselbe Quelle,
+    // derselbe Byte-Vergleich wie die uebrigen Bloecke.
+    { name: 'NtPresence', re: /if \(!window\.NtPresence\) \{[\s\S]*?\n\}\n/,
+      files: ['widgets/widget/assets/js/widget.class.js',
+              'widgets/widget_insights/assets/js/widget.class.js'] },
 ];
 
 // Zusaetzlich gegen die QUELLE. Bis 5.4.0 pruefte dieser Gate nur, dass die

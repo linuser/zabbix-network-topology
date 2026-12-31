@@ -16,6 +16,7 @@
 //   _active   — true wenn aktuell ein Pfad gerendert ist (Klassen gesetzt)
 
 import { bundleMembers } from './parallel-links.js';
+import { countsAsCable, lldpLinkPairs } from './edge-class.js';
 
 let _startId = null;
 let _active  = false;
@@ -40,12 +41,16 @@ function _findPath(cy, startId, endId) {
     parent[startId] = null;
     const queue = [startId];
     let found = false;
+    // Pfad nur ueber echte Kabel: OSPF/BGP/ARP sind kein physischer Weg, FDB
+    // nur wo kein LLDP-Zwilling existiert (edge-class, 2026-12-16).
+    const cablePairs = lldpLinkPairs(cy.edges().map(function(e) { return e.data(); }));
     while (queue.length) {
         const cur = queue.shift();
         if (cur === endId) { found = true; break; }
         const node = cy.getElementById(cur);
         if (!node.length) continue;
         node.connectedEdges().forEach(function(edge) {
+            if (!countsAsCable(edge.data(), cablePairs)) return;
             const sId = edge.source().id();
             const tId = edge.target().id();
             const nbr = (sId === cur) ? tId : sId;

@@ -122,6 +122,18 @@ if (!window.NtTheme) {
     };
 }
 
+// Optische Grenzverletzung (Backend-Tag wie 'rx:critLow') in Klartext. HANDKOPIE
+// von OPT_TRIP aus assets/js/modules/faceplate-svg.js — das Widget laeuft auf
+// Zabbix' jsLoader und kann das Hauptmodul-JS nicht importieren (wie _typeIcon).
+// Bei Aenderung dort hier mitpflegen. Nur Englisch (Widget-Konvention, kein t()).
+var NT_OPT_TRIP = {
+    'rx:warnLow': 'Rx below warning threshold',  'rx:critLow': 'Rx below critical threshold',
+    'rx:warnHigh': 'Rx above warning threshold', 'rx:critHigh': 'Rx above critical threshold',
+    'tx:warnLow': 'Tx below warning threshold',  'tx:critLow': 'Tx below critical threshold',
+    'tx:warnHigh': 'Tx above warning threshold', 'tx:critHigh': 'Tx above critical threshold',
+    'temp:warn': 'SFP temp above warning threshold', 'temp:crit': 'SFP temp above critical threshold'
+};
+
 class WidgetNetworkTopologyFaceplate extends CWidget {
 
     onInitialize() {
@@ -412,6 +424,18 @@ class WidgetNetworkTopologyFaceplate extends CWidget {
                 }));
             }
 
+            // SFP-Optik ueber Schwelle: Punkt oben links am Kaefig (der PoE-Blitz
+            // sitzt oben rechts, die Loop-/STP-Scheibe mittig). Nur ab state>=1
+            // (warn/crit); ohne Schwellen ist state 0 und es wird nichts gemalt.
+            // Feste Farben wie der Blitz. Handkopie aus faceplate-svg.js.
+            if (p.optical && p.optical.state >= 1) {
+                g.appendChild(this._svg('circle', {
+                    cx: x + 2.6, cy: y + 2.6, r: 2,
+                    fill: p.optical.state >= 2 ? '#ef4444' : '#f59e0b',
+                    stroke: 'rgba(8,24,30,0.65)', 'stroke-width': 0.5
+                }));
+            }
+
             // Marker, drei Faelle in dieser Reihenfolge:
             //  1) Selbst-Loop, GEBLOCKTES Ende -> oranges Badge mit Slash. An
             //     loop_partner gehaengt, NICHT an stp==2 (das per-Port-Item kann
@@ -522,6 +546,14 @@ class WidgetNetworkTopologyFaceplate extends CWidget {
         if (data.poe_budget) {
             notes.push('PoE: ' + (data.poe_budget.used || 0) + ' / ' + (data.poe_budget.nominal || 0) + ' W');
         }
+        // Service-Zugehoerigkeit (nt:service-Tags des Hosts): sagt, welchem
+        // Dienst dieser Switch dient — das Per-Host-Pendant zum Service-Fokus der
+        // Karte. Ein Dashboard-Widget filtert die Karte nicht, darum nur die
+        // Information, keine Aktion. Fehlt der Tag, fehlt die Zeile (opt-in).
+        // Landet via textContent in der Fusszeile, also XSS-sicher.
+        if (data.services && data.services.length) {
+            notes.push('Service: ' + data.services.join(', '));
+        }
         var foot = document.createElement('div');
         foot.style.cssText = 'flex:0 0 auto;padding-top:3px;font-size:10px;color:' + this._COL.sub
             + ';white-space:nowrap;overflow:hidden;text-overflow:ellipsis;';
@@ -600,6 +632,25 @@ class WidgetNetworkTopologyFaceplate extends CWidget {
             lines.push(['PoE: Class ' + (p.poe_class - 1) + poeSuffix, false]);
         } else if (p.poe === true) {
             lines.push(['PoE: delivering power', false]);
+        }
+        // SFP-Optik (DDM): RX/TX + Modultemperatur, wenn das Modul sie liefert
+        // (p.optical, aus network.topology.faceplate). Handkopie der Logik aus
+        // faceplate-svg.js portTitle; leerer Schacht ist backend-seitig schon
+        // ausgefiltert. trips (Grenzverletzungen) nur, wenn der Betreiber
+        // Schwellen gesetzt hat — ohne Schwellen leer, es wird nichts behauptet.
+        if (p.optical) {
+            var o = p.optical;
+            var lvl = [];
+            if (o.rx !== null && o.rx !== undefined) lvl.push('Rx ' + Number(o.rx).toFixed(2) + ' dBm');
+            if (o.tx !== null && o.tx !== undefined) lvl.push('Tx ' + Number(o.tx).toFixed(2) + ' dBm');
+            if (lvl.length) lines.push(['Optical: ' + lvl.join(', '), false]);
+            if (o.temp !== null && o.temp !== undefined) lines.push(['SFP temp: ' + Math.round(o.temp) + ' C', false]);
+            if (o.trips && o.trips.length) {
+                for (var oi = 0; oi < o.trips.length; oi++) {
+                    var otxt = NT_OPT_TRIP[o.trips[oi]];
+                    if (otxt) lines.push([(/crit/.test(o.trips[oi]) ? '✖ ' : '⚠ ') + otxt, false]);
+                }
+            }
         }
         if (p.loop_partner) {
             lines.push(['Self-loop: STP blocked this end — other end is port ' + p.loop_partner

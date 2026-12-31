@@ -1,0 +1,181 @@
+zabbix_export:
+  version: '7.0'
+  template_groups:
+    - uuid: 7df96b18c230490a9a0a9e2307226338
+      name: Templates/Network devices
+  templates:
+    - uuid: 25b0412af6c64da98453506a110bf7fe
+      template: 'NT Optical by SNMP'
+      name: 'NT Optical by SNMP (MikroTik)'
+      description: |
+        Collects SFP/SFP+ optical diagnostics (DDM/DOM) for the "Network Topology
+        for Zabbix" frontend module: receive power, transmit power and module
+        temperature per optical port.
+
+        What the module shows:
+          - on the faceplate SFP port tooltip: "Optical: Rx -3.70 dBm, Tx -2.50 dBm"
+            and "SFP temp: 41 C" -- only for cages that actually hold a module.
+
+        Source: the MikroTik mtxrOptical table (MIKROTIK-MIB,
+        1.3.6.1.4.1.14988.1.1.19.1.1), indexed by ifIndex. This is VENDOR-SPECIFIC
+        (RouterOS). Other vendors expose DDM elsewhere (ENTITY-SENSOR-MIB and
+        per-vendor MIBs) -- a cross-vendor template is a later step; the sensor ->
+        port mapping differs by vendor.
+
+        An EMPTY cage still appears in the table with zero values; RouterOS reports
+        the row whether or not a module is seated. The module treats an all-zero
+        reading (no temperature, no power) as "no module" and draws nothing for it.
+
+        Link it next to the SNMP interface template on MikroTik switches/routers
+        that carry SFP cages. No external collector needed.
+      groups:
+        - name: Templates/Network devices
+      macros:
+        - macro: '{$NT.OPTICAL.INTERVAL}'
+          value: 5m
+          description: 'Polling interval of the optical items. Optical levels drift slowly; a few minutes is plenty.'
+        - macro: '{$NT.OPTICAL.RX.WARN.LOW}'
+          value: ''
+          description: |
+            Optional. Faceplate SFP cage colouring: amber when RX power (dBm) drops
+            to or below this. Set it to the receive level your optic + fibre run
+            normally sits at, minus a little margin. EMPTY = not checked (no colour).
+            SFP levels are optic-specific (an SR optic sits near -2 dBm, a ZR near
+            -20) -- the module does NOT guess a default, so nothing is coloured until
+            you set the band here. Overridable per host.
+        - macro: '{$NT.OPTICAL.RX.CRIT.LOW}'
+          value: ''
+          description: 'Optional. Red when RX power (dBm) drops to or below this. EMPTY = not checked.'
+        - macro: '{$NT.OPTICAL.RX.WARN.HIGH}'
+          value: ''
+          description: 'Optional. Amber when RX power (dBm) rises to or above this (receiver overload). EMPTY = not checked.'
+        - macro: '{$NT.OPTICAL.RX.CRIT.HIGH}'
+          value: ''
+          description: 'Optional. Red when RX power (dBm) rises to or above this. EMPTY = not checked.'
+        - macro: '{$NT.OPTICAL.TX.WARN.LOW}'
+          value: ''
+          description: 'Optional. Amber when TX power (dBm) drops to or below this (failing laser). EMPTY = not checked.'
+        - macro: '{$NT.OPTICAL.TX.CRIT.LOW}'
+          value: ''
+          description: 'Optional. Red when TX power (dBm) drops to or below this. EMPTY = not checked.'
+        - macro: '{$NT.OPTICAL.TX.WARN.HIGH}'
+          value: ''
+          description: 'Optional. Amber when TX power (dBm) rises to or above this. EMPTY = not checked.'
+        - macro: '{$NT.OPTICAL.TX.CRIT.HIGH}'
+          value: ''
+          description: 'Optional. Red when TX power (dBm) rises to or above this. EMPTY = not checked.'
+        - macro: '{$NT.OPTICAL.TEMP.WARN}'
+          value: ''
+          description: |
+            Optional. Amber when module temperature (C) rises to or above this.
+            Unlike the power levels this one is largely optic-independent: 70 is a
+            common commercial-SFP warning point. EMPTY = not checked.
+        - macro: '{$NT.OPTICAL.TEMP.CRIT}'
+          value: ''
+          description: 'Optional. Red when module temperature (C) rises to or above this (80 is a common SFP limit). EMPTY = not checked.'
+      items:
+        - uuid: 6f0e04b3e0e54318bfd3e7072e7cebf5
+          name: 'Optical: diagnostics table (SNMP walk)'
+          type: SNMP_AGENT
+          snmp_oid: 'walk[1.3.6.1.4.1.14988.1.1.19.1.1.6,1.3.6.1.4.1.14988.1.1.19.1.1.9,1.3.6.1.4.1.14988.1.1.19.1.1.10]'
+          key: nt.optical.walk
+          delay: '{$NT.OPTICAL.INTERVAL}'
+          history: 1h
+          value_type: TEXT
+          description: |
+            One bulk walk over the three MikroTik mtxrOptical columns the module
+            reads, all indexed by ifIndex:
+              mtxrOpticalTemperature  1.3.6.1.4.1.14988.1.1.19.1.1.6   (C)
+              mtxrOpticalTxPower      1.3.6.1.4.1.14988.1.1.19.1.1.9   (0.001 dBm)
+              mtxrOpticalRxPower      1.3.6.1.4.1.14988.1.1.19.1.1.10  (0.001 dBm)
+
+            Discovery and the per-port items hang off this walk as DEPENDENT and
+            parse its text -- the same approach as the PoE, STP and LLDP templates,
+            so there is no instance-exact GET. Only SFP-capable interfaces appear
+            in mtxrOptical, so discovery yields exactly the optical cages.
+      discovery_rules:
+        - uuid: edae0d5da60e49f1b5c35c5c646f141d
+          name: 'Optical port discovery'
+          type: DEPENDENT
+          key: nt.optical.port.discovery
+          delay: '0'
+          master_item:
+            key: nt.optical.walk
+          preprocessing:
+            - type: SNMP_WALK_TO_JSON
+              parameters:
+                - '{#NT_OPT_RX}'
+                - 1.3.6.1.4.1.14988.1.1.19.1.1.10
+                - '0'
+              error_handler: DISCARD_VALUE
+          item_prototypes:
+            - uuid: 74f5afe9658e483c9dffc51184101627
+              name: 'Optical RX power [port {#SNMPINDEX}]'
+              type: DEPENDENT
+              key: 'nt.optical.rx[{#SNMPINDEX}]'
+              value_type: FLOAT
+              units: dBm
+              delay: '0'
+              master_item:
+                key: nt.optical.walk
+              preprocessing:
+                - type: REGEX
+                  parameters:
+                    - '(?m)^\.?1\.3\.6\.1\.4\.1\.14988\.1\.1\.19\.1\.1\.10\.{#SNMPINDEX} = [A-Za-z0-9-]+: (-?\d+)'
+                    - '\1'
+                  error_handler: DISCARD_VALUE
+                - type: MULTIPLIER
+                  parameters:
+                    - '0.001'
+              history: 7d
+              trends: '0'
+              description: |
+                mtxrOpticalRxPower for this SFP port (ifIndex = {#SNMPINDEX}),
+                converted from 0.001 dBm to dBm. The module shows it in the
+                faceplate SFP port tooltip. Empty cage -> 0 -> the module treats
+                an all-zero reading as "no module" and shows nothing.
+            - uuid: 27a5491e872246a3995ea62cfc44e1b2
+              name: 'Optical TX power [port {#SNMPINDEX}]'
+              type: DEPENDENT
+              key: 'nt.optical.tx[{#SNMPINDEX}]'
+              value_type: FLOAT
+              units: dBm
+              delay: '0'
+              master_item:
+                key: nt.optical.walk
+              preprocessing:
+                - type: REGEX
+                  parameters:
+                    - '(?m)^\.?1\.3\.6\.1\.4\.1\.14988\.1\.1\.19\.1\.1\.9\.{#SNMPINDEX} = [A-Za-z0-9-]+: (-?\d+)'
+                    - '\1'
+                  error_handler: DISCARD_VALUE
+                - type: MULTIPLIER
+                  parameters:
+                    - '0.001'
+              history: 7d
+              trends: '0'
+              description: |
+                mtxrOpticalTxPower for this SFP port (ifIndex = {#SNMPINDEX}),
+                converted from 0.001 dBm to dBm. Shown in the faceplate SFP port
+                tooltip next to the RX power.
+            - uuid: 77111f04556843bebec0d398d42b54db
+              name: 'Optical module temperature [port {#SNMPINDEX}]'
+              type: DEPENDENT
+              key: 'nt.optical.temp[{#SNMPINDEX}]'
+              value_type: UNSIGNED
+              units: °C
+              delay: '0'
+              master_item:
+                key: nt.optical.walk
+              preprocessing:
+                - type: REGEX
+                  parameters:
+                    - '(?m)^\.?1\.3\.6\.1\.4\.1\.14988\.1\.1\.19\.1\.1\.6\.{#SNMPINDEX} = [A-Za-z0-9-]+: (\d+)'
+                    - '\1'
+                  error_handler: DISCARD_VALUE
+              history: 7d
+              trends: '0'
+              description: |
+                mtxrOpticalTemperature for this SFP port (ifIndex = {#SNMPINDEX}),
+                in degrees Celsius. A seated module always reports a temperature > 0;
+                the module uses that to tell a populated cage from an empty one.

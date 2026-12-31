@@ -2,6 +2,93 @@
 
 Changes since the first public release. Versioning: MAJOR.MINOR.PATCH.
 
+## v5.6.51 — 2026-12-31
+
+One rollup release bundling the work since 5.6.50. Headline: the map now reads
+device hardware health and treats a business service as a focusable unit.
+Everything below runs on Zabbix 7.0 LTS, 7.4 and 8.0.
+
+### Added
+
+- **Presence / IP-conflict detection.** From the FDB/ARP data already gathered,
+  the map flags new, unknown, moved (MAC-move) and IP-changed endpoints, and
+  **IP impersonation** (a foreign MAC answering a host's IP) — scoped per host
+  group. Shown as a map badge + hover tooltip + node panel and the Insights
+  tile; raised as opt-in trapper alerts that name the affected host group.
+- **Link-state correlation — guessed cables where LLDP/CDP are silent.** A pure
+  correlation core infers a likely switch-to-switch link from traffic that moves
+  together, drawn as a dotted guess edge (own Layers toggle) with one-click
+  confirm into a manual link. Opt-in; persisted + confirmed over a measurement
+  window (measured `vol_tol` default).
+- **VPN overlay (`nt:vpn`).** Tag-driven logical tunnels (WireGuard/OpenVPN/
+  IPsec) drawn as a typed overlay edge, kept out of the physical graph walks and
+  the traffic heatmap; registered in the diagnostic deeplink. Coloured by
+  up/down tunnel status (default up-set `{1}`, overridable per host via
+  `{$NT.VPN.UP}`; no status item leaves the edge neutral), with the state and
+  its source item shown in the edge detail panel.
+- **Optical DDM on the faceplate.** SFP rx/tx/temperature readout in the port
+  tooltip (MikroTik mtxrOptical), plus macro-driven cage colouring — no colour
+  unless the operator sets thresholds. On the map and the faceplate widget.
+- **Shareable diagnostic deeplink.** Encodes focus (single host or a whole
+  service) + time + active layers into a rights-safe link (the backend clips to
+  the recipient's visible hosts).
+- **Hardware / environmental health.** Per-device temperature, supply voltage,
+  fans and power-supply state read over SNMP — standard ENTITY-SENSOR-MIB
+  (`entPhySensor*`, cross-vendor) and the MikroTik MIB (`1.3.6.1.4.1.14988.1.1.3`
+  scalars **and** the richer named `mtxrGaugeTable`, the table winning when it
+  yields sensors). Shown as its **own channel** — a warning-triangle node glyph,
+  a "Hardware health" detail section and a "Hardware faults" KPI — kept separate
+  from the Zabbix problem severity, so a hardware fault never recolours the node
+  severity. Grading is `operStatus`-driven cross-vendor, with a per-host
+  temperature threshold (`{$NT.HW.TEMP.WARN/CRIT}`); opt-in templates
+  (`nt_hw_snmp.yaml`, `nt_hw_mikrotik_snmp.yaml`) — no template, no badge.
+- **Service focus (`nt:service`).** Treat a business service (its tagged member
+  hosts plus the switches that connect them) as one unit on the technical map,
+  with a **"Service ▾" toolbar picker** to focus a service directly instead of
+  hunting for a member host, the **real Zabbix IT-service status** (`service.get`)
+  shown in the focus banner and the node detail panel, and host service
+  membership surfaced in the faceplate widget.
+- **Transit-aware LLDP damping.** Fixed-wireless APs and transparent bridges make
+  one switch port report many LLDP neighbours (the AP plus everything bridged
+  behind it); a pure classifier (`TransitShadow`) flags the pass-through edges
+  from data the graph already has (LLDP fan-out + FDB transit + the confirmed
+  two-way neighbour as the real attachment) and, with the new **"Transit"
+  toolbar toggle** (default off), dims them and points to a manual link.
+  Increment 2 collapses the shadowed edge onto the real attachment, with the
+  `cy.edges()` consumers (KPI/path/what-if/export) kept in step. A genuine
+  unmanaged-hub segment is never collapsed.
+- **One-click setup wizard.** Arm the opt-in feature templates from the UI
+  (the "⚙ Set up" button) instead of linking each by hand.
+- **Edge evidence + age** on the edge panel; **proxy recovery phase** (fresh vs.
+  waiting hosts per online vantage); zoom/pan kept across a refresh re-render;
+  Better Maps (Maps+) export.
+
+### Changed
+
+- **Toolbar / navigation tidy.** The toolbar now fits one row: the severity
+  filter folded into a compact "Severity ▾" menu, the four loose overlay chips
+  folded into "Layers", four core tabs kept with the rest under a "More"
+  dropdown, and the "Features" button renamed "⚙ Set up" to disentangle it from
+  "Layers". The KPI band is collapsible from the View menu (never hidden in
+  wallboard mode), unlinked hosts are tidied into a grid with a hide toggle,
+  toasts sit above the minimap, and the dropdowns announce themselves to screen
+  readers (`aria-haspopup`/`expanded`).
+
+### Fixed
+
+- Keep L3/FDB layers out of the physical graph walks (SPOF/rings/resilience/
+  what-if/KPI); don't merge unnumbered-OSPF far-ends into one ghost; carry
+  incident detail (event_name + opdata) into NT alerts; `nt-install.sh` installs
+  the dashboard widgets alongside the main module, and `--rollback` now covers
+  them; fail-closed zip vetting on busybox hosts; guard null messages on the
+  maintenance fail-path; wallboard mode sets its body class before deferred init
+  and never hides the KPI band; the detail panel builds its elements so a hostile
+  name cannot become markup.
+
+### Security
+
+- `npm audit` fix: minimatch bumped to 11.0.31 (transitive under eslint).
+
 ## v5.6.50 — 2026-12-15
 
 One rollup release bundling the work since 5.6.40. Headline: the map now builds
@@ -2980,10 +3067,10 @@ both were reproduced before they were fixed.
   scenarios cover collapsing, the group view, the refresh interval, the host
   form address and the NetBox export.
 - **The load-test rig is in the repository**, not in someone's notes:
-  the development environment now generates devices in bulk, gives each simulated
-  device its own address, answers interface counters, and runs on k3s. 1000 hosts
+  `tools/devnet/` now generates devices in bulk, gives each simulated device
+  its own address, answers interface counters, and runs on k3s. 1000 hosts
   with 1425 cables, and a `soll.json` to check the drawn map against.
-  A helper script builds the group tree the nested view
+  `tools/devnet/erzeuge-gruppenbaum.py` builds the group tree the nested view
   needs — additively, because replacing a host's groups would drop it out of
   the load-test group and turn every neighbour outside the selection into a
   ghost. That mistake once produced 812 ghosts instead of 24.
@@ -3283,11 +3370,11 @@ rather than a shrug.
 
 ### For contributors
 
-- **A development environment** — a compose stack with Zabbix 7.0, Postgres and
+- **`tools/devnet/`** — a compose stack with Zabbix 7.0, Postgres and
   **snmpsim**: simulated SNMP devices, one `.snmprec` file per device, all
   values invented. Everything interesting in this module hangs off SNMP
   values, and a bug report can be translated into a file and reproduced in
-  minutes. A format check guards the files, because snmpsim answers a
+  minutes. `npm run ci:snmprec` checks the format, because snmpsim answers a
   file it does not understand with "No Such Instance" and no error at all.
 
 - **The shared data access in the widgets is generated, not maintained.**
@@ -4432,8 +4519,9 @@ down; `nt-install.sh update` clears the old installation itself.
   too — until now the counter only counted discarded nodes and reported
   "0 truncated" while entire views were dropped.
 
-- **Automated part of the clean-install test**: package the module, bring up a
-  real Zabbix 7.4, mount the module into it and check that the frontend answers, that
+- **Automated part of the clean-install test**
+  (`tools/clean-install-test/smoke.sh`): package the module, bring up a real
+  Zabbix 7.4, mount the module into it and check that the frontend answers, that
   the code is clean under the PHP version of the Zabbix image, and that the
   assets are served from the web root. Triggered **manually** as a CI job,
   because it needs Docker-in-Docker. Enabling the module and rendering stay

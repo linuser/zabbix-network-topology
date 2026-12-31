@@ -168,6 +168,13 @@ class NetworkTopologyView extends CController {
                 // damit er nicht erscheint, wo die Action ohnehin ablehnt (F01).
                 'can_create_host' => $this->getUserType() >= USER_TYPE_ZABBIX_ADMIN
                     && $this->checkAccess(\CRoleHelper::UI_CONFIGURATION_HOSTS),
+                // Setup-Assistent (Opt-in-Feature-Templates linken) = dieselbe
+                // Grenze wie Host-Anlegen: Template an Host linken ist eine
+                // Host-Konfigurationsaenderung. NetworkTopologySetup prueft es
+                // noch einmal; der Toolbar-Eintrag haengt daran, damit er nicht
+                // erscheint, wo die Action ohnehin ablehnt.
+                'can_setup' => $this->getUserType() >= USER_TYPE_ZABBIX_ADMIN
+                    && $this->checkAccess(\CRoleHelper::UI_CONFIGURATION_HOSTS),
                 // Welche Form das Host-Formular hat. Siehe hostEditUrl() in
                 // utils.js: auf 7.0 ist action=host.edit eine Seite und der
                 // Popup-Weg ein Fatal, ab 7.2 ist es umgekehrt. Die Version

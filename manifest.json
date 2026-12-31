@@ -2,7 +2,7 @@
     "manifest_version": 2.0,
     "id": "network_topology",
     "name": "Network Topology for Zabbix",
-    "version": "5.6.50",
+    "version": "5.6.51",
     "author": "PlaNet Fox | Alexander Fox",
     "description": "Interactive network topology on its own page: LLDP/CDP links drawn port-to-port with a measured weathermap, severity rings, clustering and host-group view, ghost nodes for unmonitored neighbours, plus table, geo, health and stats views. Not a widget; ten optional dashboard widgets ship alongside.",
     "namespace": "NetworkTopology",
@@ -32,8 +32,28 @@
             "class": "NetworkTopologyAlerts",
             "layout": "layout.json"
         },
+        "network.topology.servicechecks": {
+            "class": "NetworkTopologyServiceChecks",
+            "layout": "layout.json"
+        },
+        "network.topology.servicestatus": {
+            "class": "NetworkTopologyServiceStatus",
+            "layout": "layout.json"
+        },
         "network.topology.toposnap": {
             "class": "NetworkTopologyTopoSnap",
+            "layout": "layout.json"
+        },
+        "network.topology.presence": {
+            "class": "NetworkTopologyPresence",
+            "layout": "layout.json"
+        },
+        "network.topology.linkguess": {
+            "class": "NetworkTopologyLinkGuess",
+            "layout": "layout.json"
+        },
+        "network.topology.linkguessedges": {
+            "class": "NetworkTopologyLinkGuessEdges",
             "layout": "layout.json"
         },
         "network.topology.items": {
@@ -86,6 +106,10 @@
         },
         "network.topology.create_host": {
             "class": "NetworkTopologyCreateHost",
+            "layout": "layout.json"
+        },
+        "network.topology.setup": {
+            "class": "NetworkTopologySetup",
             "layout": "layout.json"
         },
         "network.topology.links": {

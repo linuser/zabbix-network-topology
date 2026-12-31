@@ -550,6 +550,64 @@ $noTag = [
 $r = FaceplateBuilder::build($noTag);
 check('ohne Tag: nackte Nummer bleibt',          $r['ports'][0]['name'], '5');
 
+echo "\nSFP-Optik (DDM)\n";
+// genericSwitch(26): ifIndex == Portnummer, Port 25/26 sind SFP. Port 25 traegt
+// ein Modul (RX/TX/Temp), Port 26 ist ein LEERER Schacht (MikroTik meldet die
+// Zeile mit Nullen). Werte ERFUNDEN (kein echter Walk). RX/TX kommen vom Template
+// schon in dBm, Temp in °C.
+$items = genericSwitch(26);
+$items[] = ['itemid' => '9601', 'key_' => 'nt.optical.rx[25]',   'name' => 'x', 'lastvalue' => '-3.7'];
+$items[] = ['itemid' => '9602', 'key_' => 'nt.optical.tx[25]',   'name' => 'x', 'lastvalue' => '-2.5'];
+$items[] = ['itemid' => '9603', 'key_' => 'nt.optical.temp[25]', 'name' => 'x', 'lastvalue' => '41'];
+$items[] = ['itemid' => '9604', 'key_' => 'nt.optical.rx[26]',   'name' => 'x', 'lastvalue' => '0'];
+$items[] = ['itemid' => '9605', 'key_' => 'nt.optical.tx[26]',   'name' => 'x', 'lastvalue' => '0'];
+$items[] = ['itemid' => '9606', 'key_' => 'nt.optical.temp[26]', 'name' => 'x', 'lastvalue' => '0'];
+$r = FaceplateBuilder::build($items);
+// Ohne Schwellen (kein 4. Arg) ist state 0 / trips [] — es wird nichts behauptet.
+check('Optik an SFP-Port 25 (rx/tx/temp)', $r['ports'][24]['optical'],
+    ['rx' => -3.7, 'tx' => -2.5, 'temp' => 41.0, 'state' => 0, 'trips' => []]);
+check('leerer Schacht Port 26 -> optical null', $r['ports'][25]['optical'], null);
+check('Kupfer-Port 1 -> optical null',          $r['ports'][0]['optical'],  null);
+
+// Nur Temperatur gemeldet (Modul steckt, Link down -> kein RX/TX): Eintrag bleibt,
+// rx/tx null. Ein eingestecktes Modul hat immer Temp > 0, also gilt der Schacht
+// als belegt.
+$items = genericSwitch(26);
+$items[] = ['itemid' => '9701', 'key_' => 'nt.optical.temp[25]', 'name' => 'x', 'lastvalue' => '45'];
+$r = FaceplateBuilder::build($items);
+check('nur Temp -> Eintrag mit rx/tx null', $r['ports'][24]['optical'],
+    ['rx' => null, 'tx' => null, 'temp' => 45.0, 'state' => 0, 'trips' => []]);
+
+// Schacht mit NUR Nullen (kein Modul) auch wenn alle drei Items da sind -> null.
+$items = genericSwitch(26);
+$items[] = ['itemid' => '9801', 'key_' => 'nt.optical.rx[25]',   'name' => 'x', 'lastvalue' => '0'];
+$items[] = ['itemid' => '9802', 'key_' => 'nt.optical.tx[25]',   'name' => 'x', 'lastvalue' => '0'];
+$items[] = ['itemid' => '9803', 'key_' => 'nt.optical.temp[25]', 'name' => 'x', 'lastvalue' => '0'];
+check('alle Nullen -> leerer Schacht (null)', FaceplateBuilder::build($items)['ports'][24]['optical'], null);
+
+echo "\nSFP-Optik: Einfaerben gegen Schwellen (opticalState)\n";
+// Rein geprueft: Zahlen rein, {state,trips} raus. Werte erfunden.
+$rxBand = ['warnLow' => -18.0, 'critLow' => -23.0, 'warnHigh' => -1.0, 'critHigh' => 1.0];
+check('keine Schwellen -> ok',        FaceplateBuilder::opticalState(-20.0, -5.0, 45.0, []), ['state' => 0, 'trips' => []]);
+check('rx unter warnLow -> warn',     FaceplateBuilder::opticalState(-20.0, null, null, ['rx' => $rxBand]), ['state' => 1, 'trips' => ['rx:warnLow']]);
+check('rx unter critLow -> crit',     FaceplateBuilder::opticalState(-25.0, null, null, ['rx' => $rxBand]), ['state' => 2, 'trips' => ['rx:critLow']]);
+check('rx ueber warnHigh -> warn',    FaceplateBuilder::opticalState(-0.5, null, null, ['rx' => $rxBand]), ['state' => 1, 'trips' => ['rx:warnHigh']]);
+check('rx ueber critHigh -> crit',    FaceplateBuilder::opticalState(2.0, null, null, ['rx' => $rxBand]), ['state' => 2, 'trips' => ['rx:critHigh']]);
+check('rx mitten im Band -> ok',      FaceplateBuilder::opticalState(-6.0, null, null, ['rx' => $rxBand]), ['state' => 0, 'trips' => []]);
+check('temp ueber warn -> warn',      FaceplateBuilder::opticalState(null, null, 75.0, ['temp' => ['warn' => 70.0, 'crit' => 80.0]]), ['state' => 1, 'trips' => ['temp:warn']]);
+check('temp ueber crit -> crit',      FaceplateBuilder::opticalState(null, null, 85.0, ['temp' => ['warn' => 70.0, 'crit' => 80.0]]), ['state' => 2, 'trips' => ['temp:crit']]);
+check('gemischt rx-warn + temp-crit', FaceplateBuilder::opticalState(-20.0, -5.0, 85.0, ['rx' => $rxBand, 'temp' => ['warn' => 70.0, 'crit' => 80.0]]), ['state' => 2, 'trips' => ['rx:warnLow', 'temp:crit']]);
+check('nur temp-Band -> rx ignoriert', FaceplateBuilder::opticalState(-30.0, null, 75.0, ['temp' => ['warn' => 70.0]]), ['state' => 1, 'trips' => ['temp:warn']]);
+check('null-Wert trotz Band -> ok',   FaceplateBuilder::opticalState(null, null, null, ['rx' => $rxBand]), ['state' => 0, 'trips' => []]);
+
+// Integration: Schwellen durch build() bis an den Port. rx=-25 (crit) am SFP 25.
+$items = genericSwitch(26);
+$items[] = ['itemid' => '9901', 'key_' => 'nt.optical.rx[25]',   'name' => 'x', 'lastvalue' => '-25'];
+$items[] = ['itemid' => '9902', 'key_' => 'nt.optical.temp[25]', 'name' => 'x', 'lastvalue' => '41'];
+$r = FaceplateBuilder::build($items, 'auto', [], ['rx' => $rxBand]);
+check('build() reicht Schwellen durch: state 2', $r['ports'][24]['optical']['state'], 2);
+check('build() Trip rx:critLow am Port',          $r['ports'][24]['optical']['trips'], ['rx:critLow']);
+
 echo "\n", $failures === 0
     ? "=== ALLE TESTS PASS ===\n"
     : "=== {$failures} TEST(S) FEHLGESCHLAGEN ===\n";

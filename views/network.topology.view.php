@@ -108,14 +108,19 @@ $selected_data = array_map(
                                                         1 => '1', 2 => '2', 3 => '3', 4 => '4', 5 => '5', 6 => '6'
                                                     ]))
                                             )
+                                            // Die Erklaerung der zwei Scopes stand frueher als
+                                            // zweizeiliger Dauer-Absatz unter den Feldern und
+                                            // ass ~40px Hoehe ueber der Karte auf JEDER Ansicht.
+                                            // Jetzt ein kompaktes "?" neben Hops: der volle Text
+                                            // haengt im title (eine Mausbewegung entfernt), die
+                                            // Karte gewinnt die Zeile. Hilfe ist sekundaer —
+                                            // Power-User kennen die zwei Scopes.
+                                            ->addItem(
+                                                (new CSpan('?'))
+                                                    ->setAttribute('title', _('Show whole host groups or pick a single host plus a hop radius. If single host selected, the map then contains only that host and everything within N hops (LLDP/CDP, nt:parent and manual links). A selected host overrides the group selection.'))
+                                                    ->setAttribute('style', 'display:inline-flex;align-items:center;justify-content:center;width:16px;height:16px;border-radius:50%;border:1px solid #cbd5e1;color:#7c8594;font-size:11px;line-height:1;cursor:help;flex-shrink:0;')
+                                            )
                                     )
-                            )
-                            // One-line explanation of the two scopes, in the
-                            // field column so it lines up with the inputs.
-                            ->addRow(
-                                '',
-                                (new CDiv(_('Show whole host groups or pick a single host plus a hop radius. If single host selected, the map then contains only that host and everything within N hops (LLDP/CDP, nt:parent and manual links). A selected host overrides the group selection.')))
-                                    ->setAttribute('style', 'color:#7c8594;font-size:12px;max-width:920px;')
                             )
                     )
                     ->addItem(
@@ -308,6 +313,11 @@ window.NT_CONFIG = <?= json_encode([
     'data_url'   => $data_url,
     'can_edit'       => (bool) $data['user']['can_edit'],
     'can_create_host' => (bool) ($data['user']['can_create_host'] ?? false),
+    // Setup-Assistent: Opt-in-Feature-Templates per Klick an Hosts linken.
+    // Eigener Token (CCsrfTokenHelper bindet ihn an die Action).
+    'can_setup'  => (bool) ($data['user']['can_setup'] ?? false),
+    'setup_csrf' => \CCsrfTokenHelper::get('network.topology.setup'),
+    'setup_url'  => 'zabbix.php?action=network.topology.setup',
     'host_edit_popup' => (bool) ($data['user']['host_edit_popup'] ?? true),
     'is_super_admin' => (bool) ($data['user']['is_super_admin'] ?? false),
     // CSRF-Token fuer die schreibende Maintenance-Action (action- + session-
@@ -420,12 +430,18 @@ if (!window.NT_CONFIG || ((!window.NT_CONFIG.selected_groupids || !window.NT_CON
       // defer-Semantik (DOM fertig, cytoscape davor geladen). Nach
       // JS-Aenderungen `npm run build` (deploy.sh baut ausserdem selbst). ?>
 <script defer src="modules/network_topology/assets/js/dist/nt-bundle.js?v=<?= $_nt_v ?>"></script>
-<script>window.addEventListener("load", function(){
-    // Wallboard-Mode: Body-Klasse setzen damit CSS Header/Filter ausblendet,
-    // und Auto-Tab-Switch starten (Tech ↔ Geo alle 30s).
-    if (window.NT_CONFIG && window.NT_CONFIG.wallboard) {
-        document.body.classList.add('nt-wallboard');
-    }
+<script>
+// Wallboard-Mode: Body-Klasse SOFORT setzen (inline, zur Parse-Zeit), nicht
+// erst bei 'load'. Das Bundle laeuft mit defer schon bei DOMContentLoaded,
+// also VOR 'load'; saesse die Klasse erst im load-Handler, sah ein warmer
+// Cache-Hit (Render vor 'load', Issue #35) die Wallboard-Flagge nicht und die
+// KPI-Leiste blieb faelschlich versteckt (isWallboard()===false bei Zeilenbau).
+// Diese Zeile steht am Dokumentende, document.body existiert hier bereits.
+if (window.NT_CONFIG && window.NT_CONFIG.wallboard) {
+    document.body.classList.add('nt-wallboard');
+}
+window.addEventListener("load", function(){
+    // Auto-Tab-Switch starten (Tech ↔ Geo alle 30s).
     var form = document.getElementById("nt-filter-form");
     if (form) {
         form.addEventListener("submit", function() {

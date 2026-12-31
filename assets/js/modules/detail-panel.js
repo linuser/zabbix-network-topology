@@ -37,6 +37,8 @@ import { SEV_COL, SEV_LBL, statusLabel, statusColor } from './severity.js';
 import { meta as qualiMeta, QUALITY } from './quality.js';
 import { herstellerVon } from './oui.js';
 import { businessplanGlyph } from './icons.js';
+import { setServiceFocus, isServiceFocusActive, clearFocus } from './focus-mode.js';
+import { fetchServiceStatus, serviceStatusChip } from './service-status.js';
 import { t } from './i18n.js';
 
 // Mapping von Backend-Type-String zu deutschem Label + Emoji-Icon.
@@ -330,6 +332,23 @@ export function showDetail(panel, d, cy) {
         if ((w.stack || 0) >= 2) rtxt += ' · ' + t('detail.resil.stack', { n: w.stack });
         badges.push(chip(rbg, rtxt));
     }
+    // Hardware-Gesundheit (NT Hardware Health by SNMP): eigener Kanal, NICHT in
+    // die Problem-Severity eingespeist. Nur warn(1)/crit(2) — ok braucht kein
+    // Badge, unknown(-1) behauptet nichts (Geist-Linie). Der schlechteste Sensor
+    // steht dran; die ganze Sensorliste kommt unten in der Hardware-Sektion.
+    if (d.hw && (d.hw.state === 1 || d.hw.state === 2)) {
+        const hwWorst = Array.isArray(d.hw.sensors)
+            ? d.hw.sensors.find(function (s) { return s.state === d.hw.state; })
+            : null;
+        const hwName = hwWorst ? hwWorst.name : '';
+        if (d.hw.state === 2) {
+            badges.push(chip('background:rgba(220,38,38,0.14);color:var(--nt-crit-text);',
+                '⚠ ' + t('detail.badge.hw.crit') + (hwName ? ' · ' + hwName : '')));
+        } else {
+            badges.push(chip('background:rgba(217,119,6,0.14);color:var(--nt-warn-text);',
+                '⚠ ' + t('detail.badge.hw.warn') + (hwName ? ' · ' + hwName : '')));
+        }
+    }
     // Root-Bridge (STP, CIST/VLAN 1): dieser Switch IST die Wurzel -> Krone.
     // Lila wie der Karten-Marker. Sonst, wenn die Wurzel bekannt ist, ein
     // dezenter Hinweis, WO sie liegt (MAC + Pfadkosten im Tooltip).
@@ -379,7 +398,10 @@ export function showDetail(panel, d, cy) {
     // v nimmt Text ODER einen Knoten. Text geht ueber textContent und kann
     // damit kein Markup mehr sein — genau darum ging der Umbau.
     const idRow = function(k, v) {
-        const row = el('div', 'display:flex;font-size:12px;line-height:1.4;'
+        // gap statt allein min-width: ein Key, der breiter als 72px ist
+        // (lange Sensornamen wie "board-temperature1"), frisst sonst die
+        // Mindestbreite auf und der Wert klebt direkt am Namen.
+        const row = el('div', 'display:flex;gap:8px;font-size:12px;line-height:1.4;'
             + 'padding:1px 0');
         const wert = el('span', 'color:var(--nt-text-2);font-weight:500;'
             + 'overflow:hidden;text-overflow:ellipsis');
@@ -563,6 +585,34 @@ export function showDetail(panel, d, cy) {
             }
             b.appendChild(el('div', 'font-size:11px;color:var(--nt-crit-text);margin-top:2px;'
                 + 'font-style:italic', t('detail.offline.hint')));
+            return b;
+        })()
+        : null;
+
+    // IP-Konflikt/Impersonation (Toggle "Conflicts"): eine fremde MAC antwortet
+    // auf die IP dieses Geraets. Bewusst Fuchsia wie der Karten-Halo — eine
+    // Sicherheits-/Diagnose-Aussage, getrennt von der Severity-Farbe. Die
+    // MAC-/IP-Strings stammen aus fremden ARP-Tabellen -> ueber el() (textContent),
+    // nie innerHTML (CLAUDE.md/ci:xss). _ipConflict setzt conflict-layer.js.
+    const ipConflictBanner = (Array.isArray(d._ipConflict) && d._ipConflict.length)
+        ? (function() {
+            const b = el('div', 'background:rgba(192,38,211,0.12);border:1px solid #c026d3;'
+                + 'border-left:4px solid #c026d3;border-radius:2px;padding:6px 10px;'
+                + 'margin-bottom:8px;color:#c026d3;font-size:12px');
+            b.appendChild(el('div', 'font-weight:700', '⚠ ' + t('detail.conflict.title')));
+            d._ipConflict.forEach(function(c) {
+                const z = el('div', 'font-size:11px;margin-top:2px;'
+                    + 'overflow:hidden;text-overflow:ellipsis;white-space:nowrap',
+                    t('detail.conflict.answered', {
+                        ip: c.ip, by: (c.by || []).join(' / '), expected: c.expected || '?',
+                    }));
+                z.setAttribute('title', t('detail.conflict.answered', {
+                    ip: c.ip, by: (c.by || []).join(' / '), expected: c.expected || '?',
+                }));
+                b.appendChild(z);
+            });
+            b.appendChild(el('div', 'font-size:11px;margin-top:2px;font-style:italic',
+                t('detail.conflict.hint')));
             return b;
         })()
         : null;
@@ -769,7 +819,7 @@ export function showDetail(panel, d, cy) {
     });
     fuege(kopf, kopfLinks, schliessen);
 
-    fuege(panel, kopf, offlineBanner, staleBanner,
+    fuege(panel, kopf, ipConflictBanner, offlineBanner, staleBanner,
         istGeist ? null : actionBar,
         section('Status'), statusZeile,
         section(t('detail.sec.identity')));
@@ -782,6 +832,32 @@ export function showDetail(panel, d, cy) {
         fuege(panel, section(t('detail.sec.metrics')), ringBlock);
         metriken.forEach(function(r) { panel.appendChild(r); });
         fuege(panel, extraBlock);
+
+        // Hardware-Gesundheit (NT Hardware Health by SNMP): je Sensor Name + Wert,
+        // nach Zustand gefaerbt. Sensornamen kommen aus der ENTITY-SENSOR-MIB
+        // (fremde Zeichenketten) -> ueber idRow/el (textContent), nie innerHTML
+        // (CLAUDE.md/ci:xss). unknown = kein Messwert -> "(no reading)" statt "—",
+        // damit es nicht wie ein gesunder Nullwert aussieht (quality.js-Linie).
+        if (d.hw && Array.isArray(d.hw.sensors) && d.hw.sensors.length) {
+            panel.appendChild(section(t('detail.sec.hardware')));
+            const hwColor = function(st) {
+                if (st === 2) return lesbareHue('#dc2626');
+                if (st === 1) return lesbareHue('#d97706');
+                if (st === -1) return 'var(--nt-muted)';
+                return 'var(--nt-text-2)';
+            };
+            d.hw.sensors.forEach(function(s) {
+                let vTxt;
+                if (s.value == null) {
+                    vTxt = t('detail.hw.noread');
+                } else {
+                    const num = (s.value % 1 === 0) ? s.value : Number(s.value).toFixed(1);
+                    vTxt = num + (s.unit ? ' ' + s.unit : '');
+                }
+                const vEl = el('b', 'color:' + hwColor(s.state), vTxt);
+                panel.appendChild(idRow(s.name || t('detail.hw.sensor'), vEl));
+            });
+        }
     }
 
     // Faceplate: bei einem Switch die Frontblende inline. Lazy per Fetch der
@@ -810,6 +886,129 @@ export function showDetail(panel, d, cy) {
                 }
             })
             .catch(function(e) { fpMsg((e && e.message) || t('detail.faceplate.empty')); });
+    }
+
+    // ── Service-Fokus: Mitgliedschaft + Pruefergebnisse ───────────────────
+    // Nur wenn dieser Host via nt:service einem Dienst zugeordnet ist. Zeigt den
+    // Dienst + "Show on map" (fokussiert die beteiligten Hosts + den verbindenden
+    // Switch) und darunter die Pruefergebnisse je Messpunkt — mit der Host-
+    // Erreichbarkeit in EINER eigenen, getrennt beschrifteten Zeile (nicht als
+    // ein mehrdeutiger Punkt: der Host kann antworten und der Dienst trotzdem rot
+    // sein). Namen/Werte koennen Kundendaten sein → alles ueber el()/textContent.
+    if (!istGeist && Array.isArray(d.services) && d.services.length) {
+        panel.appendChild(section(t('detail.sec.service')));
+
+        // Label → Host-Ids aus dem zuletzt geladenen Graphen (node.services) —
+        // kein Backend-Parallelfeld, eine Quelle der Wahrheit.
+        const allNodes = (window._ntLastData && window._ntLastData.nodes) || [];
+        const hostsOf = function(label) {
+            const lo = String(label).toLowerCase();
+            const ids = [];
+            allNodes.forEach(function(n) {
+                const svs = n.services || [];
+                for (let i = 0; i < svs.length; i++) {
+                    if (String(svs[i]).toLowerCase() === lo) { ids.push(String(n.id)); break; }
+                }
+            });
+            return ids;
+        };
+
+        const svcBtnCss = 'flex-shrink:0;padding:3px 9px;background:var(--nt-surface-2);'
+            + 'border:1px solid var(--nt-line);border-radius:3px;cursor:pointer;'
+            + 'font-size:11px;color:var(--nt-text-2)';
+
+        // Status-Chips je Dienst in EINEM service.get nachladen (echter IT-Service-
+        // Status, reichert die Tag-Mitgliedschaft nur an). Pro Zeile ein Platzhalter,
+        // gefuellt wenn die Antwort da ist.
+        const svcChipCells = {};   // label -> span
+        d.services.forEach(function(label) {
+            const row = el('div', 'display:flex;align-items:center;justify-content:space-between;'
+                + 'gap:8px;margin:3px 0');
+            const left = el('div', 'display:flex;align-items:center;gap:8px;min-width:0');
+            left.appendChild(el('span', 'font-size:12px;color:var(--nt-text);min-width:0;'
+                + 'overflow:hidden;text-overflow:ellipsis;white-space:nowrap', label));
+            const chipCell = el('span', 'flex-shrink:0');
+            svcChipCells[label] = chipCell;
+            left.appendChild(chipCell);
+            row.appendChild(left);
+            const show = el('button', svcBtnCss, t('detail.service.show'));
+            show.addEventListener('click', function(e) {
+                e.stopPropagation();
+                const ids = hostsOf(label);
+                if (ids.length) setServiceFocus(ids, label);
+            });
+            row.appendChild(show);
+            panel.appendChild(row);
+        });
+        fetchServiceStatus(d.services).then(function(map) {
+            d.services.forEach(function(label) {
+                const cell = svcChipCells[label];
+                if (cell) cell.appendChild(serviceStatusChip(map[label] || null, false));
+            });
+        }, function() { /* kein Status -> Zeilen bleiben ohne Chip */ });
+
+        if (isServiceFocusActive()) {
+            const clr = el('button', svcBtnCss + ';margin-top:2px', t('focus.clear'));
+            clr.addEventListener('click', function(e) { e.stopPropagation(); clearFocus(); });
+            panel.appendChild(clr);
+        }
+
+        // Pruefergebnisse je Messpunkt (nt:check) + Host-Erreichbarkeit.
+        const scBody = el('div', 'margin-top:4px');
+        scBody.appendChild(el('div', 'font-size:11px;color:var(--nt-muted);padding:4px 0',
+            t('detail.service.loading')));
+        panel.appendChild(scBody);
+
+        const scZeile = function(labelText, valueText, col) {
+            const z = el('div', 'display:flex;align-items:baseline;justify-content:space-between;'
+                + 'gap:8px;margin:2px 0;font-size:12px');
+            z.appendChild(el('span', 'color:var(--nt-muted);min-width:0;'
+                + 'overflow:hidden;text-overflow:ellipsis;white-space:nowrap', labelText));
+            z.appendChild(el('span', 'flex-shrink:0;font-weight:600;'
+                + (col ? 'color:' + col : 'color:var(--nt-text-2)'), valueText));
+            return z;
+        };
+
+        fetchJson(zbxOrigin + 'zabbix.php?action=network.topology.servicechecks&hostids%5B%5D=' + hostId)
+            .then(function(data) {
+                const h = data && data.hosts && data.hosts[String(hostId)];
+                scBody.textContent = '';
+                // Host-Erreichbarkeit — EIGENE Zeile, bewusst getrennt vom Dienst.
+                // Erreichbarkeit UNBEKANNT, wenn der Host in der Antwort fehlt
+                // (rechte-getrimmt / Host hat die Daten zwischen Laden und Klick
+                // verlassen) ODER das Backend null meldet (kein Heartbeat-Signal,
+                // nur Trapper/berechnete Items) — kein gruenes "Reachable"
+                // behaupten, das niemand gemessen hat.
+                if (!h || h.reachable === null || h.reachable === undefined) {
+                    scBody.appendChild(scZeile(t('servicechecks.hoststatus'),
+                        t('servicechecks.unknown'), 'var(--nt-muted)'));
+                } else {
+                    const reach = !!h.reachable;
+                    scBody.appendChild(scZeile(
+                        t('servicechecks.hoststatus'),
+                        reach ? t('servicechecks.reachable') : t('servicechecks.unreachable'),
+                        reach ? 'var(--nt-ok-text)' : 'var(--nt-crit-text)'));
+                }
+                const checks = (h && h.checks) || [];
+                if (!checks.length) {
+                    scBody.appendChild(el('div', 'font-size:11px;color:var(--nt-muted);padding:2px 0',
+                        t('servicechecks.none')));
+                    return;
+                }
+                checks.forEach(function(c) {
+                    const val = fmtItemValue(c.value, c.units);
+                    const age = fmtAgo(c.clock);
+                    scBody.appendChild(scZeile(
+                        c.name,
+                        age ? (val + ' · ' + age) : val,
+                        null));
+                });
+            })
+            .catch(function(e) {
+                scBody.textContent = '';
+                scBody.appendChild(el('div', 'font-size:11px;color:var(--nt-muted);padding:2px 0',
+                    (e && e.message) || t('servicechecks.none')));
+            });
     }
 
     // WLAN: bei einem UniFi-AP (type wireless) die Funkmodule je Band und die

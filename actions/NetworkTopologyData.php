@@ -13,6 +13,7 @@ use Modules\NetworkTopology\Topology\ExpectedLinks;
 use Modules\NetworkTopology\Topology\HopScope;
 use Modules\NetworkTopology\Topology\ManualLinks;
 use Modules\NetworkTopology\Topology\NodeBuilder;
+use Modules\NetworkTopology\Topology\HwSensorParser;
 use Modules\NetworkTopology\Topology\StructuralKpi;
 use Modules\NetworkTopology\Topology\OspfNeighborParser;
 use Modules\NetworkTopology\Topology\OspfEdgeBuilder;
@@ -25,8 +26,10 @@ use Modules\NetworkTopology\Topology\VlanParser;
 use Modules\NetworkTopology\Topology\TopoDiff;
 use Modules\NetworkTopology\Topology\FdbParser;
 use Modules\NetworkTopology\Topology\FdbAdjacency;
+use Modules\NetworkTopology\Topology\TransitShadow;
 use Modules\NetworkTopology\Topology\ArpParser;
 use Modules\NetworkTopology\Topology\IpAdjacency;
+use Modules\NetworkTopology\Topology\VpnStatus;
 use CControllerResponseFatal;
 use API;
 use Manager;
@@ -640,6 +643,9 @@ class NetworkTopologyData extends NetworkTopologyController {
         $host_links         = $tags['links'];
         $host_parent        = $tags['parent'];
         $host_uplink        = $tags['uplink'] ?? [];
+        $host_vpn           = $tags['vpn'] ?? [];
+        // nt:service (Service-Fokus-Mitgliedschaft) reicht NodeBuilder selbst aus
+        // $tags durch (dort $host_service = $tags['service']) — hier kein Alias.
         // nt:lldp reist IM Host mit, nicht als weiterer Parameter: der
         // Kantenbau baut seine Namenstabelle ohnehin aus $hosts, und jede
         // andere Stelle, die build() aufruft, bekommt die erklaerten Namen so
@@ -797,6 +803,17 @@ class NetworkTopologyData extends NetworkTopologyController {
                     // EntityStackParser in {members, failed} zerlegt. Badge "×N"
                     // am Stack-Knoten (mehrere Einheiten unter einer Mgmt-IP).
                     'nt.stack.walk',
+                    // Hardware-Gesundheit (NT Hardware Health by SNMP): EIN
+                    // ENTITY-SENSOR-Walk (entPhySensorType/Value/OperStatus/Scale/
+                    // Precision + entPhysicalDescr), den MetricExtractor per
+                    // HwSensorParser in {state, sensors} zerlegt. Badge/Glyph am
+                    // Knoten (totes Netzteil, Uebertemperatur, stehender Luefter).
+                    'nt.hw.walk',
+                    // Hardware-Gesundheit bei MikroTik (NT Hardware Health by SNMP
+                    // (MikroTik)): EIN MIKROTIK-MIB-Health-Walk, den MetricExtractor
+                    // per MikrotikHealthParser in dasselbe hw-Format zerlegt — für
+                    // Geräte, die die Standard-ENTITY-SENSOR-MIB nicht bedienen.
+                    'nt.hw.mt.walk',
                     // #31 lokale LLDP-Port-Tabelle (NT LLDP Local Ports by SNMP):
                     // EIN Walk-Text (lldpLocPortId/-Subtype/-Desc), den
                     // MetricExtractor per LldpLocalPortParser zerlegt. Loest den
@@ -1068,6 +1085,21 @@ class NetworkTopologyData extends NetworkTopologyController {
             $edges = array_merge($edges, self::parentEdges($hosts, $host_parent));
         }
 
+        // ── 5b. VPN-OVERLAY (nt:vpn-Tag) ──────────────────────────────────
+        // Ein logischer Tunnel ueber der physischen Topologie, tag-deklariert
+        // (nt:vpn=<Peer>), weil es fuer WireGuard/OpenVPN keine MIB gibt und
+        // IPsec je Hersteller anders ist — anders als OSPF/BGP, die per SNMP
+        // kommen. KEINE Portmetriken (ein Tunnel ist kein Kabel). _type/kind
+        // 'vpn' + _isVpnEdge → edge-class.js haelt die Kante aus allen
+        // physischen Durchlaeufen (SPOF/Pfad/Root-Cause/What-if) heraus; sie
+        // erscheint nur mit aktivem VPN-Toggle (gezeichnet in build-elements).
+        if ($host_vpn) {
+            // Inkrement 2: Status-Items (nt:vpn=<Peer>/<key>) einlesen und die
+            // Kanten gruen/rot faerben; ohne Key bleibt es beim reinen Zeichnen.
+            $vpn_status = self::vpnStatusByHostKey($hosts, $host_vpn);
+            $edges = array_merge($edges, self::vpnEdges($hosts, $host_vpn, $vpn_status));
+        }
+
         // ── 5c. FDB-ABGELEITETE NACHBARSCHAFT (nur wo LLDP/CDP schweigt) ───
         // Zwei ueberwachte Switches koennen direkt verkabelt sein, ohne dass
         // einer LLDP/CDP spricht — oder mit einem UNMANAGED Switch dazwischen,
@@ -1082,6 +1114,10 @@ class NetworkTopologyData extends NetworkTopologyController {
         // nichts. Direkt nach LLDP/uplink/parent, damit $edges die schon
         // abgedeckten Paare traegt und FdbAdjacency sie nicht verdoppelt.
         $fdb_inferred = 0;
+        // Transit-Ports (>=2 fremde Switch-MACs) je Reporter — spaeter von
+        // TransitShadow genutzt, um durch transparente Bridges hindurch gemeldete
+        // LLDP-Kanten zu daempfen. Leer, wenn der FDB-Block nicht laeuft.
+        $fdb_transit_ports = [];
         if ($hosts) {
             // Key -> Rolle, Quelle ist NetworkTopologyFdbSearch::FDB_KEYS.
             $fdb_keys = [
@@ -1142,6 +1178,7 @@ class NetworkTopologyData extends NetworkTopologyController {
                     $metrics['host_self_mac'] ?? [],
                     FdbParser::parseHostMap($fdb_byHost),
                     $existing_pairs, time(), $fdb_max_age);
+                $fdb_transit_ports = $fdb_adj['transit_ports'] ?? [];
                 foreach ($fdb_adj['edges'] as $fe) {
                     $a = (string) $fe['from'];
                     $b = (string) $fe['to'];
@@ -1393,6 +1430,21 @@ class NetworkTopologyData extends NetworkTopologyController {
             }
         }
 
+        // ── 5c5. TRANSIT-SHADOW (LLDP durch transparente Bridges daempfen) ─
+        // Fixed-Wireless/transparente Bridges (Ubiquiti Wave u.a.) lassen einen
+        // Switch-Port MEHRERE LLDP-Nachbarn melden: den AP (echtes Kabel) und
+        // jeden dahinter per Funk gebrueckten Subscriber. TransitShadow markiert
+        // die einseitig gemeldeten Durchreiche-Kanten (transit_shadow), ENTFERNT
+        // aber nichts — der Client dimmt sie nur mit aktivem Toggle und erklaert
+        // es im Panel. Nach allen Kanten-Bloecken, damit Tag/uplink-Marken schon
+        // gesetzt sind (sie gewinnen und bleiben ungedaempft). Nutzt die
+        // FDB-Transit-Ports als Beleg fuer die STARKE Stufe; ohne FDB bleibt es
+        // bei der schwachen (Fan-out allein).
+        $shadow = TransitShadow::mark($edges, $fdb_transit_ports);
+        $edges  = $shadow['edges'];
+        $transit_shadowed = (int) ($shadow['stats']['strong'] ?? 0)
+                          + (int) ($shadow['stats']['weak'] ?? 0);
+
         // ── 5b. PROXY + PROXY-GROUP LOOKUP ────────────────────────────────
         // Hosts können via Proxy oder Proxy-Group (Zabbix 7+) monitored werden.
         // Wir sammeln die unique Proxy-IDs und Proxy-Group-IDs aus den Hosts
@@ -1477,6 +1529,12 @@ class NetworkTopologyData extends NetworkTopologyController {
         $this->markiere('edges');
 
         // ── 6. BUILD NODES ────────────────────────────────────────────────
+        // Hardware-Temperatur benoten, BEVOR NodeBuilder die hw-Struktur an die
+        // Knoten haengt. MetricExtractor hat nur nach operStatus benotet; die
+        // °C-Schwelle braucht {$NT.HW.TEMP.WARN/CRIT} je Host (global < Template
+        // < Host), die hier aufgeloest werden. Ohne hw-Daten ist das ein No-op.
+        self::applyHwTempThresholds($metrics, $hosts);
+
         // Knoten-Zusammenbau ausgelagert nach topology/NodeBuilder.php (§6).
         // Die Buendel von MetricExtractor und HostTagParser gehen UNENTPACKT
         // durch — genau deshalb sind es fuenf Parameter und nicht 23.
@@ -1615,6 +1673,9 @@ class NetworkTopologyData extends NetworkTopologyController {
             // Wie viele Kanten rein aus der FDB abgeleitet wurden (src:['fdb']).
             // Diagnose + Grundlage fuer die Client-Zeile/den Toggle.
             'fdb_inferred'   => $fdb_inferred,
+            // Wie viele LLDP-Kanten als Transit-Shadow markiert wurden (durch
+            // eine transparente Bridge hindurch gemeldet) — Diagnose + Toggle.
+            'transit_shadowed' => $transit_shadowed,
             // L3/OSPF: Anzahl gezeichneter OSPF-Kanten + nicht aufloesbarer
             // Nachbarn (ferne Peers ohne ueberwachten Host). Diagnose + Toggle.
             'ospf_inferred'   => $ospf_inferred,
@@ -1958,6 +2019,7 @@ class NetworkTopologyData extends NetworkTopologyController {
              // Diagnose + Grundlage fuer die Toggle-/Legenden-Anzeige. Die Kanten
              // selbst stecken schon in 'edges'; das ist nur die Zahl.
              'fdb_inferred'   => (int) ($core['fdb_inferred'] ?? 0),
+             'transit_shadowed' => (int) ($core['transit_shadowed'] ?? 0),
              'ospf_inferred'   => (int) ($core['ospf_inferred'] ?? 0),
              'ospf_unresolved' => (int) ($core['ospf_unresolved'] ?? 0),
              'ospf_far_peers'  => $core['ospf_far_peers'] ?? [],
@@ -2198,6 +2260,15 @@ class NetworkTopologyData extends NetworkTopologyController {
                         $edges[] = ['from' => (string) $e['from'], 'to' => (string) $e['to']];
                     }
                 }
+                // nt:vpn ebenso: der Tunnel-Peer gehoert in den Host+Hops-Modus,
+                // sonst faende die Suche ihn nie und der Tunnel waere im Fokus
+                // unsichtbar. Nur die Endpunkte (die VPN-Typisierung setzt der
+                // Vollbau; hier zaehlt nur, wer erreichbar ist).
+                if (!empty($tags['vpn'])) {
+                    foreach (self::vpnEdges($hosts, $tags['vpn']) as $e) {
+                        $edges[] = ['from' => (string) $e['from'], 'to' => (string) $e['to']];
+                    }
+                }
             }
             $graph = [
                 'edges'      => $edges,
@@ -2428,6 +2499,275 @@ class NetworkTopologyData extends NetworkTopologyController {
                         '_type' => 'hosts'];
         }
         return $edges;
+    }
+
+    /**
+     * nt:vpn-Tunnel in logische VPN-Overlay-Kanten aufloesen. Wie parentEdges
+     * nach Name (technisch gewinnt, case-insensitiv), aber MEHRWERTIG (ein Host
+     * kann mehrere Tunnel haben) und UNGERICHTET: ein Tunnel ist dieselbe
+     * Beziehung von beiden Enden, deshalb je Knotenpaar nur EINE Kante — auch
+     * wenn beide Enden den Tag tragen. _type/kind 'vpn' + _isVpnEdge markieren
+     * sie als logisch (edge-class.js: nie ein Kabel). Peer nicht sichtbar oder
+     * Selbstbezug → still verworfen.
+     *
+     * Inkrement 2 — STATUS: traegt ein Endpunkt einen Status-Item-Key
+     * (nt:vpn=<Peer>/<key>), steht sein up/down/unknown in $status_by_host_key
+     * [hid][key]. Je Paar werden die Lesungen BEIDER Enden gefaltet: down
+     * gewinnt vor up vor unknown (eine halb offene Leitung ist ein Problem, also
+     * rot). Ohne Key/ohne Wert bleibt _vpnStatus 'unknown' → die Kante faerbt
+     * nicht, sie bleibt lila wie in Inkrement 1 (nie behaupten, was man nicht
+     * weiss — dieselbe Linie wie quality.js/Optical).
+     *
+     * @param array $hosts                hostid => Host
+     * @param array $host_vpn             hostid => [['host'=>Peer,'key'=>Item], ...]
+     * @param array $status_by_host_key   hostid => [itemKey => 'up'|'down'|'unknown']
+     * @return array                      Liste von Kanten-Datensaetzen
+     */
+    private static function vpnEdges(array $hosts, array $host_vpn, array $status_by_host_key = []): array {
+        $name_to_id = [];
+        foreach ($hosts as $h2id => $h2) {
+            $vis = strtolower(trim((string) ($h2['name'] ?? '')));
+            if ($vis !== '' && !isset($name_to_id[$vis])) $name_to_id[$vis] = $h2id;
+        }
+        foreach ($hosts as $h2id => $h2) {
+            $tech = strtolower(trim((string) ($h2['host'] ?? '')));
+            if ($tech !== '') $name_to_id[$tech] = $h2id;   // technischer Name gewinnt
+        }
+        $by_pair = [];   // Paar-Schluessel => Kante (Status aus beiden Richtungen gefaltet)
+        $vn      = 0;
+        foreach ($host_vpn as $hid => $recs) {
+            foreach ((array) $recs as $rec) {
+                // Rueckwaertskompatibel: altes Format war ein nackter Peer-String.
+                $peer = is_array($rec) ? (string) ($rec['host'] ?? '') : (string) $rec;
+                $skey = is_array($rec) ? (string) ($rec['key'] ?? '')  : '';
+                if ($peer === '') continue;
+                $pid = $name_to_id[strtolower($peer)] ?? null;
+                if ($pid === null || (string) $pid === (string) $hid) continue;
+                $a  = (string) $hid;
+                $b  = (string) $pid;
+                $pk = $a < $b ? $a . '|' . $b : $b . '|' . $a;
+                if (!isset($by_pair[$pk])) {
+                    $by_pair[$pk] = ['id' => 'vpn' . $vn++, 'from' => $a, 'to' => $b,
+                                     '_type' => 'vpn', 'kind' => 'vpn', 'src' => ['vpn'],
+                                     '_isVpnEdge' => true, 'isLLDP' => false,
+                                     '_vpnStatus' => 'unknown', '_vpnReadings' => []];
+                }
+                // Lesung DIESES Endpunkts (leer, wenn kein Key oder kein Wert).
+                $r  = ($skey !== '' && isset($status_by_host_key[$hid][$skey]))
+                    ? $status_by_host_key[$hid][$skey] : null;
+                $st = $r !== null ? (string) ($r['state'] ?? '') : '';
+                $by_pair[$pk]['_vpnStatus'] = VpnStatus::fold($by_pair[$pk]['_vpnStatus'], $st);
+                // Beleg fuers Detail-Panel: WELCHES Item die Faerbung treibt, mit
+                // letztem Wert + Alter — ehrlich wie die LLDP-Belege. Nur Endpunkte,
+                // die einen Key deklarieren; ohne Status-Daten bleibt Wert null.
+                if ($skey !== '') {
+                    $by_pair[$pk]['_vpnReadings'][] = [
+                        'host'  => $a,
+                        'key'   => $skey,
+                        'state' => $r !== null ? (string) ($r['state'] ?? 'unknown') : 'unknown',
+                        'value' => $r !== null ? ($r['value'] ?? null) : null,
+                        'clock' => $r !== null ? (int) ($r['clock'] ?? 0) : 0,
+                    ];
+                }
+            }
+        }
+        return array_values($by_pair);
+    }
+
+    /**
+     * Status-Item je (Host, Key) auf up/down/unknown abbilden. EIN item.get holt
+     * die letzten Werte aller deklarierten Status-Items; je Host bestimmt das
+     * Makro {$NT.VPN.UP} (kommagetrennt, Default "1") die Up-Menge. Die Abbildung
+     * selbst liegt in der testbaren Topology\VpnStatus (numerisch-tolerant).
+     *
+     * Das Makro wird EFFEKTIV aufgeloest, mit der Praezedenz global < Template
+     * < Host. Ohne diesen Merge bliebe ein auf dem Template (der uebliche Weg)
+     * oder global gesetztes {$NT.VPN.UP} unsichtbar und ein Nicht-"1"-up (z.B.
+     * up=2) faerbte gesunde Tunnel rot. Die Template-Ebene holt dasselbe Muster
+     * wie NetworkTopologyFaceplate (selectMacros auf Template.get) und deckt die
+     * DIREKT verlinkten Templates ab — ein Makro auf einem Eltern-/verschachtelten
+     * Template wird nicht gesehen; selectInheritedMacros gibt es auf host.get
+     * hier nicht.
+     *
+     * @param array $hosts     hostid => Host (mit 'macros' aus selectMacros)
+     * @param array $host_vpn  hostid => [['host'=>Peer,'key'=>Item], ...]
+     * @return array           hostid => [itemKey => ['state'=>'up'|'down'|'unknown',
+     *                          'value'=>string|null, 'clock'=>int]]
+     */
+    private static function vpnStatusByHostKey(array $hosts, array $host_vpn): array {
+        // Alle (Host, Key)-Deklarationen mit nicht-leerem Key sammeln.
+        $want_keys = [];                 // itemKey => true (fuer den Filter)
+        $host_keys = [];                 // hid => [key, ...]
+        foreach ($host_vpn as $hid => $recs) {
+            foreach ((array) $recs as $rec) {
+                $skey = is_array($rec) ? trim((string) ($rec['key'] ?? '')) : '';
+                if ($skey === '') continue;
+                $want_keys[$skey] = true;
+                $host_keys[(string) $hid][] = $skey;
+            }
+        }
+        if (!$want_keys) return [];
+
+        // EIN item.get ueber alle beteiligten Hosts und Keys (wie OSPF/BGP).
+        $items = API::Item()->get([
+            'output'    => ['hostid', 'key_', 'lastvalue', 'lastclock'],
+            'hostids'   => array_keys($host_keys),
+            'filter'    => ['key_' => array_keys($want_keys)],
+            'monitored' => true,
+        ]);
+        $last  = [];   // hid => key => lastvalue (string|null)
+        $clock = [];   // hid => key => lastclock (int, 0 = nie)
+        if (is_array($items)) {
+            foreach ($items as $it) {
+                $hid = (string) ($it['hostid'] ?? '');
+                $k   = (string) ($it['key_'] ?? '');
+                if ($hid === '' || $k === '') continue;
+                // lastclock 0 = nie Daten erhalten → als unbekannt behandeln.
+                $lc  = (int) ($it['lastclock'] ?? 0);
+                $last[$hid][$k]  = $lc > 0 ? (string) ($it['lastvalue'] ?? '') : null;
+                $clock[$hid][$k] = $lc;
+            }
+        }
+
+        // {$NT.VPN.UP} EFFEKTIV je Host, Praezedenz global < Template < Host.
+        // (1) global — ein Aufruf.
+        $global_up = null;
+        $gm = API::UserMacro()->get([
+            'globalmacro' => true,
+            'output'      => ['macro', 'value'],
+            'filter'      => ['macro' => '{$NT.VPN.UP}'],
+        ]);
+        if (is_array($gm)) {
+            foreach ($gm as $m) { $global_up = (string) ($m['value'] ?? ''); }
+        }
+        // (2) Template-Ebene je Host — ein Aufruf, Zuordnung ueber selectHosts.
+        // NUR direkt verlinkte Templates: Template.get(hostids) liefert die am
+        // Host haengenden Templates, NICHT deren Eltern-Templates. Ein Makro auf
+        // einem verschachtelten Template wird also nicht gesehen (wie im Faceplate
+        // — voll aufzuloesen waere unverhaeltnismaessig). Bei mehreren Templates
+        // mit demselben Makro ein DETERMINISTISCHER Tie-Break: nach templateid
+        // aufsteigend, das erste gewinnt (sonst entschiede die API-Reihenfolge,
+        // und gleiche Konfig faerbte auf zwei Servern verschieden).
+        $tpl_up = [];   // hid => macro value
+        $tpls = API::Template()->get([
+            'output'       => ['templateid'],
+            'selectMacros' => ['macro', 'value'],
+            'selectHosts'  => ['hostid'],
+            'hostids'      => array_keys($host_keys),
+        ]);
+        if (is_array($tpls)) {
+            usort($tpls, static fn ($a, $b) =>
+                (int) ($a['templateid'] ?? 0) <=> (int) ($b['templateid'] ?? 0));
+            foreach ($tpls as $tpl) {
+                $v = null;
+                foreach ($tpl['macros'] ?? [] as $m) {
+                    if (($m['macro'] ?? '') === '{$NT.VPN.UP}') { $v = (string) ($m['value'] ?? ''); }
+                }
+                if ($v === null) continue;
+                foreach ($tpl['hosts'] ?? [] as $th) {
+                    $hid = (string) ($th['hostid'] ?? '');
+                    if (!isset($tpl_up[$hid])) { $tpl_up[$hid] = $v; }   // erstes (kleinste templateid) gewinnt
+                }
+            }
+        }
+
+        $out = [];
+        foreach ($host_keys as $hid => $keys) {
+            // (3) Host-eigenes Makro gewinnt ueber Template ueber global.
+            $eff = $global_up;
+            if (isset($tpl_up[$hid])) { $eff = $tpl_up[$hid]; }
+            foreach (($hosts[$hid]['macros'] ?? []) as $m) {
+                if (($m['macro'] ?? '') === '{$NT.VPN.UP}') { $eff = (string) ($m['value'] ?? ''); }
+            }
+            $upset = VpnStatus::upSet($eff ?? '');
+            foreach (array_unique($keys) as $k) {
+                $out[$hid][$k] = [
+                    'state' => VpnStatus::map($last[$hid][$k] ?? null, $upset),
+                    'value' => $last[$hid][$k] ?? null,
+                    'clock' => $clock[$hid][$k] ?? 0,
+                ];
+            }
+        }
+        return $out;
+    }
+
+    /**
+     * Temperatur-Schwellen {$NT.HW.TEMP.WARN} / {$NT.HW.TEMP.CRIT} (°C) EFFEKTIV
+     * je Host aufloesen (Praezedenz global < Template < Host, wie bei
+     * {@see vpnStatusByHostKey}) und damit die von MetricExtractor nur nach
+     * operStatus benotete Hardware-Struktur temperaturbenoten. Ohne hw-Daten ein
+     * No-op; fehlt ein Makro, gilt der Default aus HwSensorParser (60/75 °C).
+     *
+     * @param array $metrics  wird in-place ergaenzt ($metrics['hw'][hid] neu benotet)
+     * @param array $hosts    hostid => Host (mit 'macros' aus selectMacros)
+     */
+    private static function applyHwTempThresholds(array &$metrics, array $hosts): void {
+        if (empty($metrics['hw']) || !is_array($metrics['hw'])) {
+            return;
+        }
+        $hids = array_keys($metrics['hw']);
+
+        // (1) global — ein Aufruf fuer beide Makros.
+        $g_warn = null; $g_crit = null;
+        $gm = API::UserMacro()->get([
+            'globalmacro' => true,
+            'output'      => ['macro', 'value'],
+            'filter'      => ['macro' => ['{$NT.HW.TEMP.WARN}', '{$NT.HW.TEMP.CRIT}']],
+        ]);
+        if (is_array($gm)) {
+            foreach ($gm as $m) {
+                if (($m['macro'] ?? '') === '{$NT.HW.TEMP.WARN}') { $g_warn = (string) ($m['value'] ?? ''); }
+                if (($m['macro'] ?? '') === '{$NT.HW.TEMP.CRIT}') { $g_crit = (string) ($m['value'] ?? ''); }
+            }
+        }
+
+        // (2) Template-Ebene je Host — ein Aufruf, direkt verlinkte Templates,
+        // deterministischer Tie-Break nach templateid (wie bei VPN).
+        $t_warn = []; $t_crit = [];
+        $tpls = API::Template()->get([
+            'output'       => ['templateid'],
+            'selectMacros' => ['macro', 'value'],
+            'selectHosts'  => ['hostid'],
+            'hostids'      => $hids,
+        ]);
+        if (is_array($tpls)) {
+            usort($tpls, static fn ($a, $b) =>
+                (int) ($a['templateid'] ?? 0) <=> (int) ($b['templateid'] ?? 0));
+            foreach ($tpls as $tpl) {
+                $w = null; $c = null;
+                foreach ($tpl['macros'] ?? [] as $m) {
+                    if (($m['macro'] ?? '') === '{$NT.HW.TEMP.WARN}') { $w = (string) ($m['value'] ?? ''); }
+                    if (($m['macro'] ?? '') === '{$NT.HW.TEMP.CRIT}') { $c = (string) ($m['value'] ?? ''); }
+                }
+                foreach ($tpl['hosts'] ?? [] as $th) {
+                    $hid = (string) ($th['hostid'] ?? '');
+                    if ($w !== null && !isset($t_warn[$hid])) { $t_warn[$hid] = $w; }
+                    if ($c !== null && !isset($t_crit[$hid])) { $t_crit[$hid] = $c; }
+                }
+            }
+        }
+
+        // Numerischer Wert aus einem Makro-String oder null (leer/keine Zahl).
+        $num = static function (?string $v): ?float {
+            if ($v === null) return null;
+            $v = trim($v);
+            return ($v !== '' && is_numeric($v)) ? (float) $v : null;
+        };
+
+        foreach ($hids as $hid) {
+            $hid = (string) $hid;
+            // (3) Host gewinnt ueber Template ueber global; Default aus dem Parser.
+            $warn = $num($g_warn); $crit = $num($g_crit);
+            if (isset($t_warn[$hid])) { $warn = $num($t_warn[$hid]); }
+            if (isset($t_crit[$hid])) { $crit = $num($t_crit[$hid]); }
+            foreach (($hosts[$hid]['macros'] ?? []) as $m) {
+                if (($m['macro'] ?? '') === '{$NT.HW.TEMP.WARN}') { $warn = $num((string) ($m['value'] ?? '')); }
+                if (($m['macro'] ?? '') === '{$NT.HW.TEMP.CRIT}') { $crit = $num((string) ($m['value'] ?? '')); }
+            }
+            if ($warn === null) { $warn = HwSensorParser::TEMP_WARN_DEFAULT; }
+            if ($crit === null) { $crit = HwSensorParser::TEMP_CRIT_DEFAULT; }
+            $metrics['hw'][$hid] = HwSensorParser::gradeTemperature($metrics['hw'][$hid], $warn, $crit);
+        }
     }
 
 }

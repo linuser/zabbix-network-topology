@@ -184,6 +184,49 @@ check('anderes Macro wird ignoriert',
 check('zu langer Macro-Wert wird verworfen',
     $parMac([], [['macro' => '{$NT_PARENT}', 'value' => str_repeat('x', 200)]]), null);
 
+// ── nt:vpn: logische VPN-Overlay-Kante (tag-deklariert) ────────────────────
+echo "\n  HostTagParser — nt:vpn\n\n";
+
+$tagVpn = static function (array $werte): array {
+    $tags = array_map(static fn ($w) => ['tag' => 'nt:vpn', 'value' => $w], $werte);
+    return HostTagParser::parse(['h1' => ['tags' => $tags]])['vpn']['h1'] ?? [];
+};
+
+// Shape seit Inkrement 2: je Eintrag ['host'=>Peer, 'key'=>StatusItem|''].
+check('nt:vpn einzelner Peer (ohne Status)',
+    $tagVpn(['vpn-peer-01']), [['host' => 'vpn-peer-01', 'key' => '']]);
+check('mehrere Tunnel bleiben ALLE, in Tag-Reihenfolge',
+    $tagVpn(['vpn-peer-01', 'vpn-peer-02']),
+    [['host' => 'vpn-peer-01', 'key' => ''], ['host' => 'vpn-peer-02', 'key' => '']]);
+check('exaktes Doppel (case-insensitiv, nach Peer) nur einmal',
+    $tagVpn(['vpn-peer-01', 'VPN-PEER-01']), [['host' => 'vpn-peer-01', 'key' => '']]);
+check('Steuerzeichen verwirft den Wert',
+    $tagVpn(["bad\x01peer"]), []);
+check('leerer Wert ergibt nichts',
+    HostTagParser::parse(['h1' => ['tags' => [['tag' => 'nt:vpn', 'value' => '']]]])['vpn'], []);
+
+// Inkrement 2: Peer/Status-Item-Key am ersten Slash getrennt.
+check('nt:vpn mit Status-Item (Peer/Key)',
+    $tagVpn(['vpn-peer-01/net.if.status[wg0]']),
+    [['host' => 'vpn-peer-01', 'key' => 'net.if.status[wg0]']]);
+check('Dedup nach Peer: zweiter Eintrag (anderer Key) faellt weg',
+    $tagVpn(['vpn-peer-01/keyA', 'vpn-peer-01/keyB']),
+    [['host' => 'vpn-peer-01', 'key' => 'keyA']]);
+check('Dedup-Upgrade: bare dann keyed ruestet den Key nach',
+    $tagVpn(['vpn-peer-01', 'vpn-peer-01/keyB']),
+    [['host' => 'vpn-peer-01', 'key' => 'keyB']]);
+check('keyed dann bare laesst den Key stehen',
+    $tagVpn(['vpn-peer-01/keyA', 'vpn-peer-01']),
+    [['host' => 'vpn-peer-01', 'key' => 'keyA']]);
+check('zu langer Key: Peer bleibt, nur Status faellt weg',
+    $tagVpn(['vpn-peer-01/' . str_repeat('x', 300)]),
+    [['host' => 'vpn-peer-01', 'key' => '']]);
+check('leerer Peer vor dem Slash verwirft den Wert',
+    $tagVpn(['/net.if.status[wg0]']), []);
+check('Leerraum um Peer und Key wird getrimmt',
+    $tagVpn([' vpn-peer-01 / keyA ']),
+    [['host' => 'vpn-peer-01', 'key' => 'keyA']]);
+
 echo "\n", $failures === 0
     ? "=== ALLE TESTS PASS ===\n"
     : "=== {$failures} TEST(S) FEHLGESCHLAGEN ===\n";

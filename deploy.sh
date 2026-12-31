@@ -128,7 +128,7 @@ build_release_zips() {
             --exclude '.git' --exclude '.claude' --exclude '.vscode' --exclude '.idea' \
             --exclude 'widgets' \
             --exclude '.github' --exclude 'screenshots' --exclude 'dashboards' \
-            --exclude 'tools' --exclude 'templates' \
+            --exclude 'tools' --exclude 'templates' --exclude 'build' \
             --exclude 'node_modules' --exclude 'package.json' --exclude 'package-lock.json' \
             --exclude '.DS_Store' --exclude '*.zip' --exclude '*.map' \
             --exclude 'nt_smtp_password' --exclude '.gitignore' --exclude 'deploy.sh' --exclude 'nt-*.sh' \

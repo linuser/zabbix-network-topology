@@ -150,8 +150,21 @@ export function showTip(evt, d) {
         const pillLine = pills.length
             ? '<div style="margin-top:3px">' + pills.join('') + '</div>'
             : '';
+        // IP-Konflikt/Impersonation: gesetzt von der Conflict-Ebene (conflict-
+        // layer.js) am Knoten. Hier schon im Hover sichtbar — nicht erst im
+        // Panel nach Klick. Fuchsia wie Halo/Panel. IPs ueber esc() (fremde
+        // ARP-Strings). Nur die IP(s) + fremde MAC(s), knapp fuer einen Tooltip;
+        // das Detail (erwartete MAC) steht im Panel.
+        const conflictLine = (Array.isArray(d._ipConflict) && d._ipConflict.length)
+            ? '<div style="font-size:10px;color:#c026d3;font-weight:700;margin-top:3px">⚠ '
+                + esc(t('tip.conflict', {
+                    ips: d._ipConflict.map(function(c) { return c.ip; }).join(', '),
+                    by:  (d._ipConflict[0].by || []).join(' / '),
+                }))
+                + '</div>'
+            : '';
         return '<div style="font-weight:700;font-size:11px;color:var(--nt-text);margin-bottom:7px;padding-bottom:5px;border-bottom:1px solid var(--nt-line-soft)">'
-            + esc(d.label) + ipLine + wifiLine + pillLine + '</div>'
+            + esc(d.label) + ipLine + wifiLine + conflictLine + pillLine + '</div>'
             + rows.map(function(r, i) {
                 let sparkEl = '';
                 if (spark) {

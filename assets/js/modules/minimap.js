@@ -10,6 +10,7 @@
 // Beim renderManagement() wird die Minimap versteckt — dafür hideMinimap().
 
 import { t } from './i18n.js';
+import { repositionToasts } from './toast.js';
 
 let _el = null;
 let _timer = null;
@@ -41,6 +42,10 @@ export function setupMinimap(cy, wrap) {
         // Wrap koennte sich beim Tab-Wechsel geaendert haben \u2014 Element umhaengen
         wrap.appendChild(_el);
     }
+
+    // Die Minimap steht jetzt im DOM: einen eventuell schon offenen Toast (der
+    // VOR der Minimap feuerte und die Ecke belegt) ueber die Minimap heben.
+    repositionToasts();
 
     function drawMinimap() {
         // window._ntCy on-demand lesen (nicht die Closure-cy): nach einem

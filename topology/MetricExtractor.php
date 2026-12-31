@@ -149,6 +149,12 @@ final class MetricExtractor {
         // nt.stack.walk-Text (NT Switch Stack by SNMP) via EntityStackParser.
         // null/fehlend, wo der Host kein Stack ist — dann kein Badge.
         $host_stack = [];
+        // Hardware-Gesundheit je Host (hid => {state, sensors[]}), aus dem
+        // nt.hw.walk-Text (NT Hardware Health by SNMP) via HwSensorParser —
+        // HIER nur operStatus-Benotung; die Temperatur-Schwelle kommt spaeter
+        // (NetworkTopologyData, braucht {$NT.HW.TEMP.*}-Makros). Fehlend, wo der
+        // Host keine ENTITY-SENSOR-Daten liefert — dann kein Badge.
+        $host_hw = [];
         // #31: lokale LLDP-Port-Tabelle je Host (hid => [localPort => {id,subtype,
         // desc}]), aus dem nt.lldp.locports-Walk (NT LLDP Local Ports by SNMP).
         // LldpEdgeBuilder loest damit den echten ifIndex auf, wo
@@ -178,6 +184,34 @@ final class MetricExtractor {
                     $stack = EntityStackParser::parse((string) $val);
                     if ($stack !== null) {
                         $host_stack[$hid] = $stack;
+                    }
+                }
+                continue;
+            }
+
+            // Hardware-Gesundheit: EIN ENTITY-SENSOR-Walk, vom HwSensorParser in
+            // {state, sensors} zerlegt (null, wenn kein Sensor). Exakter Key;
+            // die Temperatur-Schwelle folgt spaeter (Makros), hier reicht der
+            // operStatus. Danach ist fuer dieses Item nichts weiter zu tun.
+            if ($key === 'nt.hw.walk') {
+                if ((string) $val !== '') {
+                    $hw = HwSensorParser::parse((string) $val);
+                    if ($hw !== null) {
+                        $host_hw[$hid] = $hw;
+                    }
+                }
+                continue;
+            }
+
+            // Hardware-Gesundheit bei MikroTik: EIN MIKROTIK-MIB-Health-Walk,
+            // vom MikrotikHealthParser in DASSELBE {state, sensors}-Format
+            // zerlegt wie ENTITY-SENSOR (MikroTik bedient OID 99 nicht). Ein Host
+            // trägt das eine ODER das andere Template; derselbe hw-Topf.
+            if ($key === 'nt.hw.mt.walk') {
+                if ((string) $val !== '') {
+                    $hw = MikrotikHealthParser::parse((string) $val);
+                    if ($hw !== null) {
+                        $host_hw[$hid] = $hw;
                     }
                 }
                 continue;
@@ -1076,6 +1110,9 @@ final class MetricExtractor {
             'vlan'              => $host_vlan,
             // Switch-Stack je Host (hid => {members, failed|null}); nur Stacks.
             'stack'             => $host_stack,
+            // Hardware-Gesundheit je Host (hid => {state, sensors[]}); nur Hosts
+            // mit ENTITY-SENSOR-Daten. Temperatur noch ungewertet (s. o.).
+            'hw'                => $host_hw,
             // #31: lokale LLDP-Port-Tabelle je Host (hid => [localPort => {id,
             // subtype, desc}]) fuer die ifIndex-Aufloesung in LldpEdgeBuilder.
             'lldp_local'        => $lldp_local,

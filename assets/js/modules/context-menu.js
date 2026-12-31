@@ -26,6 +26,7 @@ import { isSimulated, isSimActive, simulatedCount,
 import { isFocusActive, getFocusId, getFocusHops,
          setFocus, clearFocus } from './focus-mode.js';
 import { showIncident, clearIncident, isIncidentActive } from './incident-mode.js';
+import { copyDiagnosticLink } from './deeplink.js';
 import { t } from './i18n.js';
 import { isDark, hostEditUrl, paintAdaptive } from './utils.js';
 import { fetchJson } from './http.js';
@@ -550,6 +551,16 @@ export function showCtx(cx, cy2, d) {
             + 'zabbix.php?action=network.topology.view'
             + '&hostid=' + encodeURIComponent(hostId)
             + '&hops=' + encodeURIComponent(String((window.NT_CONFIG && window.NT_CONFIG.hops) || 2));
+    }));
+
+    // Teilbarer Diagnose-Link: der aktuelle Blick (Fokus + Zeit + Layer) als
+    // URL in die Zwischenablage. Ist kein Fokus aktiv, fokussiert der Link
+    // diesen Host — so landet der Empfaenger auf dessen Nachbarschaft. Nur
+    // IDs/Filter im Link; das Backend schneidet auf seine Rechte (deeplink.js).
+    _ctx.appendChild(_ctxRow(t('ctx.copy_link'), '#0891b2', function() {
+        const u = copyDiagnosticLink(hostId);
+        toast(u ? t('ctx.copy_link_ok') : t('ctx.copy_link_fail'),
+            u ? 'info' : 'warn', u ? 4000 : 6000);
     }));
 
     // Wartung direkt aus der Map (nur Admins — can_edit = >= ZABBIX_ADMIN;

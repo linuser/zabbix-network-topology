@@ -32,10 +32,11 @@
 
 import { t } from './i18n.js';
 import { injectGhostNodes } from './build-elements.js';
-import { loadGhostMode, loadRings, loadSpof, loadResilience } from './storage.js';
+import { loadGhostMode, loadRings, loadSpof, loadResilience, loadStatsBar } from './storage.js';
 import { analyseRings } from './rings.js';
 import { analyseSpof } from './spof.js';
 import { analyseResilience } from './resilience.js';
+import { countsAsCable, lldpLinkPairs } from './edge-class.js';
 import { setSevLevels, activeSevLevels, setSlaOnly, activeSlaOnly } from './sev-filter.js';
 import { businessplanGlyph } from './icons.js';
 
@@ -97,7 +98,14 @@ export function ensureKpiRow() {
 
     row = document.createElement('div');
     row.id = 'nt-kpi';
-    row.className = 'nt-kpi';
+    // Anfangszustand aus der Pref: ausgeblendet, wenn der Nutzer das Stats-Band
+    // ueber das View-Menue abgeschaltet hat (Default an). Die Klasse ueberlebt
+    // updateKpi, weil ensureKpiRow eine bestehende Row unveraendert zurueckgibt.
+    // NIE im Wallboard ausblenden: dort IST das Band der Zweck (grosse Kacheln,
+    // aus drei Metern ablesbar), und die Pref teilt sich den localStorage-Key
+    // mit der normalen Technical-Ansicht — ein dort gesetztes Aus wuerde sonst
+    // das Wallboard leeren.
+    row.className = 'nt-kpi' + ((!isWallboard() && !loadStatsBar()) ? ' nt-kpi--hidden' : '');
 
     const topbar = root.querySelector('.nt-topbar');
     if (topbar && topbar.nextSibling) {
@@ -111,6 +119,16 @@ export function ensureKpiRow() {
     }
 
     return row;
+}
+
+/**
+ * Sichtbarkeit des Stats-Bands an die Pref angleichen. Der View-Menue-Toggle
+ * ruft das nach saveStatsBar() auf; kein Re-Render noetig (nur eine Klasse).
+ */
+export function applyStatsBar() {
+    const row = document.getElementById('nt-kpi');
+    // Im Wallboard nie ausblenden (s. ensureKpiRow): dort ist das Band der Zweck.
+    if (row) row.classList.toggle('nt-kpi--hidden', !isWallboard() && !loadStatsBar());
 }
 
 /**
@@ -300,16 +318,20 @@ export function collect(nodes, cy) {
     let edges = 0, manual = 0;
 
     if (cy) {
+        // L3-/FDB-Ebenen zaehlen nicht als gemessene Links: eine angeschaltete
+        // OSPF/BGP/ARP-Ebene darf die Zahl "Edges"/"LLDP links" nicht aufblaehen,
+        // und eine FDB-Kante nur dort, wo kein LLDP-Kabel dasselbe Paar meldet
+        // (edge-class, 2026-12-16). countsAsCable deckt damit auch den Ghost ab.
+        const _kpiPairs = lldpLinkPairs(cy.edges().map(function(e) { return e.data(); }));
         cy.edges().forEach(function(e) {
-            // Synthetische Kanten zaehlen nicht als gemessene Links: der Ghost
-            // war nie gezaehlt, und ebensowenig gehoeren die Internet-Wolke
-            // (_isInternetEdge) und die Buendel-Kante (_isBundleEdge) in die
-            // Zahl "Edges"/"LLDP links". Sie tragen isLLDP:false, aber der KPI
-            // leitet lldp aus (edges - manual) ab und liest isLLDP nicht —
-            // deshalb hier ausschliessen, nicht ueber isLLDP. (Der Review-Fix,
-            // der isLLDP:false an die Buendel-Kante haengte, griff hier nie.)
-            if (e.data('_isGhostEdge') || e.data('_isInternetEdge')
-                    || e.data('_isBundleEdge')) return;
+            // Synthetische Kanten zaehlen nicht als gemessene Links: die
+            // Internet-Wolke (_isInternetEdge) und die Buendel-Kante
+            // (_isBundleEdge) tragen isLLDP:false, aber der KPI leitet lldp aus
+            // (edges - manual) ab und liest isLLDP nicht — deshalb hier
+            // ausschliessen, nicht ueber isLLDP. (Der Review-Fix, der
+            // isLLDP:false an die Buendel-Kante haengte, griff hier nie.)
+            if (e.data('_isInternetEdge') || e.data('_isBundleEdge')) return;
+            if (!countsAsCable(e.data(), _kpiPairs)) return;
             edges++;
             if (String(e.id()).indexOf('ml_') === 0) manual++;
         });
@@ -381,6 +403,10 @@ export function updateKpi(nodes, cy) {
 
     row.textContent = '';
     row.classList.toggle('nt-kpi--tiles', isWallboard());
+    // --hidden bei jedem Render mit-re-evaluieren (wie --tiles): sonst bliebe ein
+    // einmal bei Zeilenbau gesetztes nt-kpi--hidden kleben, falls isWallboard()
+    // damals noch false war (defer-Render vor dem 'load'-Klassen-Set). Selbstheilend.
+    row.classList.toggle('nt-kpi--hidden', !isWallboard() && !loadStatsBar());
 
     // Ghosts zaehlen wir immer, gezeigt werden sie nur bei aktivem Toggle. Ist
     // er aus, sagt der Zusatz das — eine blanke 3 waere sonst irrefuehrend,
@@ -491,6 +517,23 @@ export function updateKpi(nodes, cy) {
         const blocked = fcy.nodes().filter(function (n) { return n.data('_stpBlock') === true; }).length;
         if (blocked > 0) {
             row.appendChild(chip(blocked, t('kpi.stpblock'), col('ring'), t('kpi.stpblock.sub')));
+        }
+        // Hardware-Gesundheit (NT Hardware Health by SNMP): Knoten mit einem
+        // Sensor in warn/crit (totes Netzteil, Uebertemperatur, stehender
+        // Luefter). Ungated, immer sichtbar wenn Daten da sind — eigener Kanal,
+        // NICHT in die Problem-Severity eingespeist. Rot, wenn irgendwo ein crit
+        // anliegt, sonst amber. Nur gezeigt, wenn mindestens ein Fehler da ist.
+        let hwFaults = 0, hwCrit = false;
+        fcy.nodes().forEach(function (n) {
+            const hw = n.data('hw');
+            if (hw && typeof hw.state === 'number' && hw.state >= 1) {
+                hwFaults++;
+                if (hw.state === 2) hwCrit = true;
+            }
+        });
+        if (hwFaults > 0) {
+            row.appendChild(chip(hwFaults, t('kpi.hw'),
+                col(hwCrit ? 'crit' : 'warn'), t('kpi.hw.sub')));
         }
     }
 }

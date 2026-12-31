@@ -60,6 +60,12 @@ const BLOCKS = [
       ziele: [...VIER, 'widgets/widget_items/assets/js/widget.class.js', 'widgets/widget_faceplate/assets/js/widget.class.js'] },
     { name: 'NtWidgetData', re: /if \(!window\.NtWidgetData\) \{[\s\S]*?\n\}\n/,
       ziele: VIER },
+    // NtPresence nur in die zwei Widgets, die den IP-Konflikt zeigen: die Karte
+    // (Halo am Opfer) und Insights (Zahl). Ein neuer Block existiert anfangs in
+    // keiner Datei — der erste Lauf fuegt ihn vor der Widget-Klasse ein.
+    { name: 'NtPresence', re: /if \(!window\.NtPresence\) \{[\s\S]*?\n\}\n/,
+      ziele: ['widgets/widget/assets/js/widget.class.js',
+              'widgets/widget_insights/assets/js/widget.class.js'] },
 ];
 const MARKE = '// ERZEUGT aus tools/widget-shared.js — dort bearbeiten, nicht hier.\n';
 

@@ -424,6 +424,104 @@ if (iparp) {
     pruefe('IP-Kante traegt keinen Traffic',        iparp.traffic, false);
 }
 
+// VPN-Overlay: tag-deklarierter Tunnel (nt:vpn). Wie IP/OSPF/BGP eine logische
+// Kante — aus = nicht im Graphen, an = kind 'vpn', kein Kabel. Zusaetzlich die
+// zentrale Regel pruefen: edge-class muss VPN als logisch (nie Kabel) einordnen,
+// sonst zaehlten SPOF/Pfad/Root-Cause/What-if einen Tunnel als Weg.
+const vpn = szenario('vpn-edge', { lang: 'en_US' }, `
+    const { buildEdgeElements } = await import(${JSON.stringify(MODULE('build-elements.js'))});
+    const { isAlwaysLogicalEdge, countsAsCable } = await import(${JSON.stringify(MODULE('edge-class.js'))});
+    const nodes = [{ id: '100', label: 'site-a-fw' }, { id: '200', label: 'site-b-fw' }];
+    // Inkrement 2: Status (down) muss durchreichen, OHNE die Logisch/Kein-Kabel-
+    // Natur zu aendern — eine rote Kante ist immer noch kein Weg.
+    const edges = [{ id: 'vpn_1', from: '100', to: '200', _type: 'vpn',
+                    kind: 'vpn', src: ['vpn'], _isVpnEdge: true, _vpnStatus: 'down' }];
+    const edgesNoStatus = [{ id: 'vpn_2', from: '100', to: '200', _type: 'vpn',
+                    kind: 'vpn', src: ['vpn'], _isVpnEdge: true }];
+    window._ntVpnOn = false;
+    const off = buildEdgeElements(edges, nodes);
+    window._ntVpnOn = true;
+    const on = buildEdgeElements(edges, nodes);
+    const bare = buildEdgeElements(edgesNoStatus, nodes).filter(function(el){ return el.data.kind === 'vpn'; });
+    const vpnEl = on.filter(function(el){ return el.data.kind === 'vpn'; });
+    const d = (vpnEl[0] || {data:{}}).data;
+    console.log(JSON.stringify({
+        whenOff: off.length,
+        whenOn:  vpnEl.length,
+        isLLDP:  d.isLLDP,
+        isVpnEdge: d._isVpnEdge,
+        traffic: on.some(function(el){ return el.data.trafficIn > 0 || el.data.trafficOut > 0; }),
+        logical: isAlwaysLogicalEdge(d),
+        cable:   countsAsCable(d, {}),
+        status:  d.vpnStatus,
+        statusDefault: (bare[0] || {data:{}}).data.vpnStatus
+    }));
+`);
+if (vpn) {
+    pruefe('Overlay aus -> Tunnel nicht im Graphen', vpn.whenOff, 0);
+    pruefe('Overlay an -> eine VPN-Kante',           vpn.whenOn,  1);
+    pruefe('VPN-Kante ist kein LLDP/Kabel',          vpn.isLLDP,  false);
+    pruefe('VPN-Kante traegt _isVpnEdge',            vpn.isVpnEdge, true);
+    pruefe('VPN-Kante traegt keinen Traffic',        vpn.traffic, false);
+    pruefe('edge-class: VPN ist logisch',            vpn.logical, true);
+    pruefe('edge-class: VPN zaehlt NIE als Kabel',   vpn.cable,   false);
+    pruefe('Status down reicht als vpnStatus durch', vpn.status,  'down');
+    pruefe('ohne Status -> vpnStatus unknown',       vpn.statusDefault, 'unknown');
+}
+
+// VPN-Kante im Detail-Panel (Inkrement 2, Abschluss): ein Klick auf die
+// Tunnel-Kante zeigt KEINE irrefuehrende Kabel-Ansicht (Belege/Ports/Traffic),
+// sondern Zugehoerigkeit, up/down-Status und — ehrlich wie die LLDP-Belege —
+// welches Item die Faerbung treibt, mit letztem Wert. Der eigene fruehe Zweig
+// muss greifen (kein "Ports: none"/"Traffic: none" im Panel).
+console.log('\n  VPN-Kante: Detail-Panel zeigt Status + Herkunft\n');
+const vpnPanel = szenario('vpn-panel', { lang: 'en_US' }, `
+    const dom = miniDom();
+    globalThis.document = dom.document;
+    globalThis.window = { NT_CONFIG: {} };
+    globalThis.localStorage = { getItem: () => null, setItem() {}, removeItem() {} };
+    const E = await import(${JSON.stringify(MODULE('edge-detail.js'))});
+    const node = (id, label) => ({ length: 1, id: () => id,
+        data: (k) => ({ label: label, last_seen: 0 })[k] });
+    const N = { '100': node('100', 'fw-a'), '200': node('200', 'fw-b') };
+    const cy = { getElementById: (id) => N[String(id)] || { length: 0, data: () => undefined } };
+    const clock = Math.floor(Date.now() / 1000) - 120;
+    const mkEdge = (data) => ({ data: () => data, hasClass: () => false,
+        source: () => N['100'], target: () => N['200'], cy: () => cy });
+    // (a) mit Status-Item
+    const up = dom.el('div');
+    E.showEdgeDetail(up, mkEdge({ id: 'vpn0', kind: 'vpn', _isVpnEdge: true,
+        src: ['vpn'], vpnStatus: 'up', reporters: ['100','200'], confirmed: true,
+        vpnReadings: [{ host: '100', key: 'net.if.status[13]', state: 'up', value: '1', clock: clock }] }));
+    const upTxt = up.textContent;
+    // (b) ohne Status-Item
+    const bare = dom.el('div');
+    E.showEdgeDetail(bare, mkEdge({ id: 'vpn1', kind: 'vpn', _isVpnEdge: true,
+        src: ['vpn'], vpnStatus: 'unknown', reporters: ['100','200'], confirmed: true,
+        vpnReadings: [] }));
+    const bareTxt = bare.textContent;
+    console.log(JSON.stringify({
+        vpnPille:   upTxt.indexOf('VPN') >= 0,
+        statusUp:   upTxt.indexOf('Up') >= 0,
+        itemKey:    upTxt.indexOf('net.if.status[13]') >= 0,
+        wert:       upTxt.indexOf('= 1') >= 0,
+        hostLabel:  upTxt.indexOf('fw-a') >= 0,
+        // KEINE Kabel-Abschnitte (der fruehe Zweig kehrt davor zurueck).
+        keinePorts: upTxt.indexOf('Ports') < 0 && upTxt.indexOf('Traffic') < 0,
+        // Ohne Key: ehrlicher Hinweis statt erfundenem up/down.
+        nokeyHint:  bareTxt.indexOf('No status item') >= 0,
+    }));
+`);
+if (vpnPanel) {
+    pruefe('Panel traegt die VPN-Pille',             vpnPanel.vpnPille, true);
+    pruefe('... und den up-Status',                  vpnPanel.statusUp, true);
+    pruefe('... nennt das treibende Item',           vpnPanel.itemKey, true);
+    pruefe('... mit letztem Wert',                   vpnPanel.wert, true);
+    pruefe('... und dem Host-Label',                 vpnPanel.hostLabel, true);
+    pruefe('keine irrefuehrende Kabel-Ansicht',      vpnPanel.keinePorts, true);
+    pruefe('ohne Status-Item: ehrlicher Hinweis',    vpnPanel.nokeyHint, true);
+}
+
 console.log('\n  Layout "auto": wann die eigene Anordnung noch gilt\n');
 const positionen = {};
 for (let i = 1; i <= 30; i++) positionen['h' + i] = { x: i * 50, y: i * 30 };
@@ -2200,7 +2298,10 @@ console.log('\n  KPI: synthetische Kanten zaehlen nicht\n');
 const kpiZ = szenario('kpi-count', { lang: 'en_US' }, `
     const { collect } = await import(${JSON.stringify(MODULE('kpi.js'))});
     globalThis.window._ntLastData = {};   // keine lldp_quality -> 0 Ghosts
-    const mkEdge = (id, flags) => ({ id: () => id, data: (k) => (flags || {})[k] });
+    // data(): ohne Schluessel das ganze Objekt (wie cytoscape) — edge-class
+    // liest e.data() ganz, um die LLDP-Paare zu bilden; data(k) einen Wert.
+    const mkEdge = (id, flags) => ({ id: () => id,
+        data: (k) => (k === undefined ? (flags || {}) : (flags || {})[k]) });
     const cy = { edges: () => [
         mkEdge('e0', {}),                          // echter Link
         mkEdge('e1', {}),                          // echter Link
@@ -2602,6 +2703,39 @@ if (pv) {
     pruefe('PV: eine offline-Meldung macht Richtung blind', pv.mixOnline, false);
 }
 
+// ── Proxy-Erholung: Frische-Split je Online-Richtung ──────────────────────
+const pvr = szenario('proxy-recovery', { lang: 'en_US' }, `
+    const { analyseVantage } = await import(${JSON.stringify(MODULE('proxy-view.js'))});
+    var NOW = 1000000, STALE = 300;
+    // Proxy pR online: 2 Hosts frisch (junges last_seen), 1 wartet (stale).
+    // Proxy pOff ist offline (blind) -> darf NICHT als "recovering" zaehlen.
+    var nodes = [
+        { id:'f1', proxy_name:'pR',   proxy_online:true,  last_seen: NOW - 60  },
+        { id:'f2', proxy_name:'pR',   proxy_online:true,  last_seen: NOW - 120 },
+        { id:'w1', proxy_name:'pR',   proxy_online:true,  last_seen: NOW - 900 },
+        { id:'o1', proxy_name:'pOff', proxy_online:false, last_seen: NOW - 900 }
+    ];
+    var r = analyseVantage(nodes, NOW, STALE);
+    var v = r.vantages['proxy:pR'];
+    // Rueckwaerts: der bestehende Aufruf ohne last_seen/nowSec bleibt bei 0.
+    var legacy = analyseVantage([{ id:'a', proxy_name:'pA', proxy_online:true }]);
+    console.log(JSON.stringify({
+        fresh: v.fresh, waiting: v.waiting,
+        recovering: r.recovering,
+        offlineNotRecovering: r.recovering.indexOf('proxy:pOff') < 0,
+        legacyZero: legacy.vantages['proxy:pA'].fresh === 0
+                 && legacy.vantages['proxy:pA'].waiting === 0
+                 && legacy.recovering.length === 0
+    }));
+`);
+if (pvr) {
+    pruefe('PVR: zwei Hosts frisch hinter Online-Proxy',      pvr.fresh, 2);
+    pruefe('PVR: ein Host wartet (stale)',                    pvr.waiting, 1);
+    pruefe('PVR: Online-Proxy mit Wartendem ist recovering',  pvr.recovering, ['proxy:pR']);
+    pruefe('PVR: Offline-Proxy zaehlt nicht als recovering',  pvr.offlineNotRecovering, true);
+    pruefe('PVR: ohne last_seen bleibt alles 0 (kompatibel)', pvr.legacyZero, true);
+}
+
 // ── Fokus-Filter: N Hops um einen Host (deckt die edgeEnds-Umstellung ab) ──
 const foc = szenario('focus-filter', { lang: 'en_US' }, `
     const F = await import(${JSON.stringify(MODULE('focus-mode.js'))});
@@ -2671,6 +2805,36 @@ if (resil) {
     pruefe('Resilience: Diamant alle good',               resil.diaGood, 4);
     pruefe('Resilience: Stack-single bleibt single',      resil.stkB, 'single');
     pruefe('Resilience: Stack als Zusatz vermerkt',       resil.stkStack, 2);
+}
+
+// ── Hardware-Gesundheits-Glyph (ENTITY-SENSOR-MIB) ─────────────────────────
+// Die Glyph-ENTSCHEIDUNG ist der Punkt: nur warn(1)/crit(2) zeichnen ein
+// Warn-Dreieck (amber bzw. rot), ok(0) und unknown(-1) zeichnen NICHTS — ein
+// als unbekannt gemeldeter Sensor ist keine Aussage ueber Gesundheit. Geprueft
+// an der erzeugten SVG (die Fuellfarben sind ASCII, der Base64-Decode reicht).
+const hwg = szenario('hw-glyph', { lang: 'en_US' }, `
+    const { makeNodeImage } = await import(${JSON.stringify(MODULE('icons.js'))});
+    const mk = (state) => ({ id: 'n' + state, type: 'switch', severity: 0,
+        hw: { state: state, sensors: [{ name: 's', type: 8, value: 50, unit: 'C', oper: 1, state: state }] } });
+    const dec = (d) => atob(makeNodeImage(d).split(',')[1]);
+    const ok = dec(mk(0)), warn = dec(mk(1)), crit = dec(mk(2)), unk = dec(mk(-1));
+    // r="1.3" ist der weisse Punkt des HW-"!" — einziger Marker, der NUR das
+    // HW-Dreieck zeichnet (amber #f59e0b ist auch eine Quadrantenfarbe und taugt
+    // nicht als Anwesenheits-Test; rot #ef4444 kommt sonst nicht vor).
+    console.log(JSON.stringify({
+        warnDraws:  /r="1\\.3"/.test(warn),
+        warnNotRed: !/#ef4444/.test(warn),
+        critRed:    /#ef4444/.test(crit),
+        okNone:     !/r="1\\.3"/.test(ok),
+        unkNone:    !/r="1\\.3"/.test(unk)
+    }));
+`);
+if (hwg) {
+    pruefe('HW-Glyph: warn zeichnet ein Dreieck',     hwg.warnDraws, true);
+    pruefe('HW-Glyph: warn ist amber, nicht rot',     hwg.warnNotRed, true);
+    pruefe('HW-Glyph: crit zeichnet rotes Dreieck',   hwg.critRed, true);
+    pruefe('HW-Glyph: ok zeichnet kein Dreieck',      hwg.okNone, true);
+    pruefe('HW-Glyph: unknown zeichnet kein Dreieck', hwg.unkNone, true);
 }
 
 // ── Layout-Import: ueberlagern statt ersetzen ──────────────────────────────
@@ -2829,6 +2993,86 @@ if (fp) {
     pruefe('Alert: Warnglyph ab 80%',             fp.hiWarn, true);
     pruefe('Verlauf: Sparkline bei History',      fp.sparkWithHist, 1);
     pruefe('Verlauf: keine Sparkline ohne History', fp.noSparkNoHist, 0);
+}
+
+// ── Faceplate: SFP-Optik (DDM) im Port-Tooltip ─────────────────────────────
+console.log('\n  Faceplate: SFP-Optik (Tooltip-Readout)\n');
+const fpo = szenario('faceplate-optical', { lang: 'en_US' }, `
+    const dom = miniDom();
+    globalThis.document = dom.document;
+    const { buildFaceplateSvg } = await import(${JSON.stringify(MODULE('faceplate-svg.js'))});
+    // SFP 1: Modul mit RX/TX/Temp. SFP 2: leerer Schacht (optical null) — kein
+    // Optik-Eintrag im Tooltip. Werte erfunden; RX/TX in dBm, Temp °C.
+    const wrap = buildFaceplateSvg({
+        host: 'sw', layout: '0+2', copper: 0, sfp: 2, extra: 0,
+        ports: [
+            { n: 1, kind: 'sfp', oper: 1, admin: 1, problem: -1, poe: null, poe_class: null, speed: 1e10,
+              optical: { rx: -3.70, tx: -2.50, temp: 41 } },
+            { n: 2, kind: 'sfp', oper: 2, admin: 1, problem: -1, poe: null, poe_class: null, speed: 0,
+              optical: null }
+        ]
+    }, false, '');
+    const txt = sicht(wrap);
+    // Nur-Temperatur (Modul steckt, Link down): Temp-Zeile, keine Optical-Zeile.
+    const wrap2 = buildFaceplateSvg({
+        host: 'sw', layout: '0+2', copper: 0, sfp: 2, extra: 0,
+        ports: [{ n: 1, kind: 'sfp', oper: 2, admin: 1, problem: -1, poe: null, poe_class: null, speed: 0,
+                  optical: { rx: null, tx: null, temp: 45 } }]
+    }, false, '');
+    const txt2 = sicht(wrap2);
+    console.log(JSON.stringify({
+        optLine:    /Optical: Rx -3\\.70 dBm, Tx -2\\.50 dBm/.test(txt),
+        tempLine:   /SFP temp: 41 C/.test(txt),
+        emptyNoOpt: (txt.match(/Optical:/g) || []).length,
+        tempOnlyNoLevel: !/Optical:/.test(txt2),
+        tempOnlyTemp:    /SFP temp: 45 C/.test(txt2)
+    }));
+`);
+if (fpo) {
+    pruefe('Tooltip: Optical Rx/Tx dBm-Zeile',        fpo.optLine, true);
+    pruefe('Tooltip: SFP-Temperatur-Zeile',           fpo.tempLine, true);
+    pruefe('Leerer Schacht: nur EIN Optical (SFP 1)', fpo.emptyNoOpt, 1);
+    pruefe('Nur Temp: keine Optical-Zeile',           fpo.tempOnlyNoLevel, true);
+    pruefe('Nur Temp: Temperatur gezeigt',            fpo.tempOnlyTemp, true);
+}
+
+// ── Faceplate: SFP-Optik Einfaerben (Increment 2) ──────────────────────────
+console.log('\n  Faceplate: SFP-Optik Einfaerben\n');
+const fpc = szenario('faceplate-optical-colour', { lang: 'en_US' }, `
+    const dom = miniDom();
+    globalThis.document = dom.document;
+    const { buildFaceplateSvg } = await import(${JSON.stringify(MODULE('faceplate-svg.js'))});
+    // Keine Loop-/STP-Marker in diesen Ports -> die einzigen <circle> sind die
+    // Optik-Status-Punkte. state/trips kommen vom Backend (opticalState).
+    const dots = (w, col) => w.querySelectorAll('circle').filter(function(c){ return c.getAttribute('fill') === col; }).length;
+    // crit: rx unter critLow.
+    const wCrit = buildFaceplateSvg({ host: 'sw', layout: '0+1', copper: 0, sfp: 1, extra: 0,
+        ports: [{ n: 1, kind: 'sfp', oper: 1, admin: 1, problem: -1, poe: null, poe_class: null, speed: 1e10,
+                  optical: { rx: -25, tx: null, temp: 41, state: 2, trips: ['rx:critLow'] } }] }, false, '');
+    // warn: Temperatur ueber warn.
+    const wWarn = buildFaceplateSvg({ host: 'sw', layout: '0+1', copper: 0, sfp: 1, extra: 0,
+        ports: [{ n: 1, kind: 'sfp', oper: 1, admin: 1, problem: -1, poe: null, poe_class: null, speed: 1e10,
+                  optical: { rx: null, tx: null, temp: 75, state: 1, trips: ['temp:warn'] } }] }, false, '');
+    // ok / keine Schwellen: state 0, trips [] -> kein Punkt, keine Trip-Zeile.
+    const wOk = buildFaceplateSvg({ host: 'sw', layout: '0+1', copper: 0, sfp: 1, extra: 0,
+        ports: [{ n: 1, kind: 'sfp', oper: 1, admin: 1, problem: -1, poe: null, poe_class: null, speed: 1e10,
+                  optical: { rx: -6, tx: -3, temp: 40, state: 0, trips: [] } }] }, false, '');
+    console.log(JSON.stringify({
+        critTip:  /Rx below critical threshold/.test(sicht(wCrit)),
+        critDot:  dots(wCrit, '#ef4444'),
+        warnTip:  /SFP temp above warning threshold/.test(sicht(wWarn)),
+        warnDot:  dots(wWarn, '#f59e0b'),
+        okNoTip:  !/threshold/.test(sicht(wOk)),
+        okNoDot:  dots(wOk, '#ef4444') + dots(wOk, '#f59e0b')
+    }));
+`);
+if (fpc) {
+    pruefe('crit: Tooltip nennt die Grenze',    fpc.critTip, true);
+    pruefe('crit: roter Punkt am Kaefig',       fpc.critDot, 1);
+    pruefe('warn: Tooltip nennt die Grenze',    fpc.warnTip, true);
+    pruefe('warn: amberner Punkt am Kaefig',    fpc.warnDot, 1);
+    pruefe('ok/keine Schwelle: keine Trip-Zeile', fpc.okNoTip, true);
+    pruefe('ok/keine Schwelle: kein Punkt',     fpc.okNoDot, 0);
 }
 
 // ── Undo/Redo der Anordnung (layout-history) ───────────────────────────────
@@ -3179,6 +3423,328 @@ if (bm) {
     pruefe('source traegt Vertragsversion',              bm.sourceV, 1);
     pruefe('settings aus MAP_DEFAULTS',                  bm.settingsOk, true);
     pruefe('ICON_MAP deckt jeden TYPE_ICON-Typ ab',      bm.iconMissing, []);
+}
+
+// ── Teilbarer Diagnose-Link: Encode/Decode (deeplink-core.js) ───────────────
+//
+// Der Link traegt Fokus + Zeit + Layer. Geprueft wird die reine Logik: Rundlauf,
+// unbekannte Layer-Schluessel fallen weg (ein Link gegen eine andere Version
+// bricht nicht), die Layer-Liste ist deterministisch sortiert, und der
+// vorhandene Gruppen-/Tab-Kontext bleibt erhalten. Kein Browser noetig.
+console.log('\n  Deeplink: Fokus + Zeit + Layer in eine URL und zurueck\n');
+const dl = szenario('deeplink', { lang: 'en_US' }, `
+    const { encodeDeeplink, decodeDeeplink } = await import(${JSON.stringify(MODULE('deeplink-core.js'))});
+    const base = 'action=network.topology.view&groupids[]=22&groupids[]=23&nt_tab=tech';
+    // Encode mit einem unbekannten Layer ('zzz') und unsortierter Reihenfolge.
+    const q = encodeDeeplink({ focusId: '10234', hops: 3, ts: 1700000000, layers: ['spof', 'rings', 'zzz'] }, base);
+    const dec = decodeDeeplink(q);
+    // Ein Link aus dem Link heraus bleibt sauber (keine doppelten nt_focus).
+    const q2 = encodeDeeplink({ focusId: '77', hops: 1, ts: 0, layers: [] }, q);
+    const dec2 = decodeDeeplink(q2);
+    // Service-Fokus: die HOST-MENGE (IDs) rundlauf; nicht-numerische/leere raus.
+    const qs = encodeDeeplink({ serviceIds: ['100', '200', 'abc', ''], layers: ['vpn'] }, base);
+    const decS = decodeDeeplink(qs);
+    // Exklusiv: liegt ein Einzelhost-Fokus an, wird KEIN nt_svc geschrieben.
+    const qx = encodeDeeplink({ focusId: '9', hops: 2, serviceIds: ['100', '200'] }, base);
+    console.log(JSON.stringify({
+        focus: dec.focusId, hops: dec.hops, ts: dec.ts,
+        layers: dec.layers,                                  // sortiert, zzz weg
+        groupsKept: (q.match(/groupids/g) || []).length,     // beide groupids bleiben
+        tabKept: q.indexOf('nt_tab=tech') >= 0,
+        focusCount: (q.match(/nt_focus=/g) || []).length,    // genau einmal
+        emptyFocus: decodeDeeplink('action=x').focusId,      // null
+        emptyTs: decodeDeeplink('action=x').ts,              // 0
+        reFocus: dec2.focusId, reFocusCount: (q2.match(/nt_focus=/g) || []).length,
+        reLayers: dec2.layers,                               // [] (leer bleibt leer)
+        badTs: decodeDeeplink('nt_t=-5').ts,                 // negativ -> 0
+        svcIds: decS.serviceIds,                             // ['100','200'] — Muell raus
+        svcLayerKept: decS.layers,                           // ['vpn'] bleibt neben svc
+        svcEmpty: decodeDeeplink('action=x').serviceIds,     // []
+        svcWithFocus: (qx.match(/nt_svc=/g) || []).length,   // 0 — Fokus gewinnt
+        focusWithSvc: (qx.match(/nt_focus=9/g) || []).length,// 1 — Host-Fokus steht
+    }));
+`);
+if (dl) {
+    pruefe('Fokus-Host rundlauf',                    dl.focus, '10234');
+    pruefe('Hops rundlauf',                          dl.hops, 3);
+    pruefe('Zeitpunkt rundlauf',                     dl.ts, 1700000000);
+    pruefe('Layer sortiert, unbekannter faellt weg', dl.layers, ['rings', 'spof']);
+    pruefe('beide Gruppen bleiben erhalten',         dl.groupsKept, 2);
+    pruefe('nt_tab=tech bleibt erhalten',            dl.tabKept, true);
+    pruefe('nt_focus steht genau einmal',            dl.focusCount, 1);
+    pruefe('ohne Fokus-Param: null',                 dl.emptyFocus, null);
+    pruefe('ohne Zeit-Param: 0',                     dl.emptyTs, 0);
+    pruefe('Link-aus-Link: Fokus ersetzt',           dl.reFocus, '77');
+    pruefe('Link-aus-Link: kein doppelter nt_focus', dl.reFocusCount, 1);
+    pruefe('Link-aus-Link: leere Layer bleiben leer', dl.reLayers, []);
+    pruefe('negativer Zeitstempel -> 0',             dl.badTs, 0);
+    pruefe('Service-Fokus: Host-IDs rundlauf (Muell raus)', dl.svcIds, ['100', '200']);
+    pruefe('Service-Fokus: Layer bleibt daneben',    dl.svcLayerKept, ['vpn']);
+    pruefe('ohne Service-Param: leere Liste',        dl.svcEmpty, []);
+    pruefe('exklusiv: Host-Fokus unterdrueckt nt_svc', dl.svcWithFocus, 0);
+    pruefe('exklusiv: Host-Fokus steht im Link',     dl.focusWithSvc, 1);
+}
+
+console.log('\n  Kanten-Klasse: L3-/FDB-Ebenen zaehlen nicht als Kabel\n');
+const ec = szenario('edge-class', { lang: 'en_US' }, `
+    const { cableEdgeData, countsAsCable, lldpLinkPairs } =
+        await import(${JSON.stringify(MODULE('edge-class.js'))});
+    // Gemischter Bestand: ein LLDP-Kabel sw1-sw2, L3-Ebenen (OSPF/BGP/ARP),
+    // ein Geist, eine FDB-Kante die vom LLDP-Kabel GEDECKT ist (umgekehrte
+    // Knoten-Reihenfolge -> pairKey muss richtungsunabhaengig sein), eine
+    // FDB-Kante OHNE LLDP-Zwilling, eine manuelle und eine hosts-Kante.
+    const edges = [
+        { id: 'e_lldp',    source: 'sw1', target: 'sw2', isLLDP: true },
+        { id: 'e_ospf',    source: 'r1',  target: 'r2',  kind: 'ospf' },
+        { id: 'e_bgp',     source: 'r3',  target: 'r4',  kind: 'bgp'  },
+        { id: 'e_ip',      source: 'h1',  target: 'h2',  kind: 'ip'   },
+        { id: 'e_ghost',   source: 'sw1', target: 'g1',  _isGhostEdge: true },
+        { id: 'e_fdb_cov', source: 'sw2', target: 'sw1', kind: 'fdb'  },
+        { id: 'e_fdb_gap', source: 'sw3', target: 'sw4', kind: 'fdb'  },
+        { id: 'ml_1',      source: 'sw1', target: 'sw5', _type: 'manual' },
+        { id: 'e_hosts',   source: 'pve', target: 'vm1', kind: 'hosts' },
+    ];
+    const pairs = lldpLinkPairs(edges);
+    const kept = cableEdgeData(edges).map(function(d){ return d.id; }).sort();
+    console.log(JSON.stringify({
+        kept: kept,
+        ospf:    countsAsCable({ kind: 'ospf', source: 'r1', target: 'r2' }, pairs),
+        bgp:     countsAsCable({ kind: 'bgp',  source: 'r3', target: 'r4' }, pairs),
+        ip:      countsAsCable({ kind: 'ip',   source: 'h1', target: 'h2' }, pairs),
+        ghost:   countsAsCable({ _isGhostEdge: true, source: 'sw1', target: 'g1' }, pairs),
+        fdbCov:  countsAsCable({ kind: 'fdb',  source: 'sw2', target: 'sw1' }, pairs),
+        fdbGap:  countsAsCable({ kind: 'fdb',  source: 'sw3', target: 'sw4' }, pairs),
+        lldp:    countsAsCable({ isLLDP: true, source: 'sw1', target: 'sw2' }, pairs),
+        manual:  countsAsCable({ _type: 'manual', source: 'sw1', target: 'sw5' }, pairs),
+        hosts:   countsAsCable({ kind: 'hosts', source: 'pve', target: 'vm1' }, pairs),
+    }));
+`);
+if (ec) {
+    pruefe('Kabel bleiben: LLDP, FDB-ohne-LLDP, manuell, hosts',
+        ec.kept, ['e_fdb_gap', 'e_hosts', 'e_lldp', 'ml_1']);
+    pruefe('OSPF ist kein Kabel',                   ec.ospf,   false);
+    pruefe('BGP ist kein Kabel',                    ec.bgp,    false);
+    pruefe('ARP/IP ist kein Kabel',                 ec.ip,     false);
+    pruefe('Geist ist kein Kabel',                  ec.ghost,  false);
+    pruefe('FDB mit LLDP-Zwilling faellt weg',      ec.fdbCov, false);
+    pruefe('FDB ohne LLDP-Zwilling bleibt',         ec.fdbGap, true);
+    pruefe('LLDP-Kabel bleibt',                     ec.lldp,   true);
+    pruefe('manuelle Kante bleibt',                 ec.manual, true);
+    pruefe('hosts-Traegerkante bleibt (unveraendert)', ec.hosts, true);
+}
+
+// ── Guess-Links: Data-Join + Sichtbarkeits-Filter ───────────────────────────
+// Eine bestaetigte Guess-Kante wird NUR gezeichnet, wenn beide Endpunkte in der
+// Ansicht liegen; die Beschriftung nennt Konfidenz (Prozent) und Persistenz
+// (seen/runs). Reiner Data-Join, ohne cy/DOM pruefbar.
+console.log('\n  Guess-Links: Data-Join + Sichtbarkeits-Filter\n');
+const guess = szenario('guess', { lang: 'en_US' }, `
+    const { guessEdgeElements } = await import(${JSON.stringify(MODULE('guess-links.js'))});
+    const present = { '10': 1, '20': 1, '30': 1 };   // Host 40 liegt NICHT in der Ansicht
+    const has = (id) => !!present[id];
+    const edges = [
+        { a: '10', ai: '3', b: '20', bi: '5', seen: 10, runs: 12, score: 0.94 },
+        { a: '10', ai: '4', b: '40', bi: '7', seen: 9,  runs: 12, score: 0.9 },  // 40 unsichtbar -> raus
+        { a: '',   ai: '1', b: '30', bi: '2', seen: 8,  runs: 12, score: 0.8 },  // leerer Endpunkt -> raus
+    ];
+    const els = guessEdgeElements(edges, has);
+    const d0 = (els[0] || {}).data || {};
+    // B4-Dedup: liegt zwischen 10 und 20 schon eine manuelle Kante, faellt die
+    // Vermutung weg (sonst Doppelkante nach dem Bestaetigen). Richtungsegal.
+    const linked = (a, b) => (a === '10' && b === '20') || (a === '20' && b === '10');
+    const elsDedup = guessEdgeElements(edges, has, linked);
+    console.log(JSON.stringify({
+        anzahl:    els.length,
+        klasse:    (els[0] || {}).classes,
+        quelle:    d0.source,
+        ziel:      d0.target,
+        guessFlag: !!d0._guessEdge,
+        seen:      d0._guessSeen,
+        runs:      d0._guessRuns,
+        portA:     d0._guessPortA,
+        labelPct:  /94/.test(String(d0.tLabel || '')),
+        labelSeen: /10\\/12/.test(String(d0.tLabel || '')),
+        alleSichtbar: els.every(e => present[e.data.source] && present[e.data.target]),
+        dedupAnzahl: elsDedup.length,
+    }));
+`);
+if (guess) {
+    pruefe('Guess: nur sichtbare Paare (1 von 3)',     guess.anzahl, 1);
+    pruefe('Guess: Klasse nt-guess',                   guess.klasse, 'nt-guess');
+    pruefe('Guess: Quelle/Ziel 10->20',                [guess.quelle, guess.ziel], ['10', '20']);
+    pruefe('Guess: _guessEdge-Flag',                   guess.guessFlag, true);
+    pruefe('Guess: seen/runs durchgereicht',           [guess.seen, guess.runs], [10, 12]);
+    pruefe('Guess: Portnummer in den Edge-Daten',      guess.portA, '3');
+    pruefe('Guess: Label nennt die Konfidenz',         guess.labelPct, true);
+    pruefe('Guess: Label nennt seen/runs',             guess.labelSeen, true);
+    pruefe('Guess: keine Kante mit unsichtbarem Knoten', guess.alleSichtbar, true);
+    pruefe('Guess: manuell bestaetigtes Paar faellt weg (B4)', guess.dedupAnzahl, 0);
+}
+
+// ── IP-Konflikt-Ebene: nur sichtbare Opfer, Aggregation je Host ───────────
+console.log('\n  Conflict-Layer: Impersonation -> markierte Opfer\n');
+const conflict = szenario('conflict', { lang: 'en_US' }, `
+    const { conflictVictims } = await import(${JSON.stringify(MODULE('conflict-layer.js'))});
+    const present = { '100': 1, '200': 1 };   // 300 ist NICHT in der Ansicht
+    const has = (id) => !!present[id];
+    const imps = [
+        { victim: '100', ip: '192.0.2.17', by: ['aa:bb:cc:00:00:09'], expected: 'de:ad:be:00:00:01' },
+        { victim: '100', ip: '192.0.2.18', by: ['aa:bb:cc:00:00:0a'], expected: 'de:ad:be:00:00:02' }, // 2. IP am selben Host
+        { victim: '300', ip: '192.0.2.50', by: ['aa:bb:cc:00:00:0b'], expected: 'de:ad:be:00:00:03' }, // Opfer unsichtbar -> raus
+        { victim: '',    ip: '192.0.2.60', by: ['x'], expected: 'y' },                                  // kein victim -> raus
+        { victim: '200', ip: '', by: ['z'], expected: 'q' },                                            // keine ip -> raus
+    ];
+    const v = conflictVictims(imps, has);
+    console.log(JSON.stringify({
+        opfer:        Object.keys(v).sort(),
+        host100Count: (v['100'] || []).length,
+        host100Ips:   (v['100'] || []).map(c => c.ip),
+        host100By:    (v['100'] || [])[0] && v['100'][0].by[0],
+        unsichtbarRaus: !v['300'],
+        leerRaus:       !v[''] && !(v['200'] && v['200'].length),
+    }));
+`);
+if (conflict) {
+    pruefe('Conflict: nur sichtbare Opfer (nur 100)',  conflict.opfer, ['100']);
+    pruefe('Conflict: zwei IPs am selben Host aggregiert', conflict.host100Count, 2);
+    pruefe('Conflict: beide IPs erhalten',             conflict.host100Ips, ['192.0.2.17', '192.0.2.18']);
+    pruefe('Conflict: fremde MAC durchgereicht',       conflict.host100By, 'aa:bb:cc:00:00:09');
+    pruefe('Conflict: unsichtbares Opfer raus',        conflict.unsichtbarRaus, true);
+    pruefe('Conflict: Zeilen ohne victim/ip raus',     conflict.leerRaus, true);
+}
+
+console.log('\n  Transit-Shadow: durch eine transparente Bridge gemeldete LLDP-Kante\n');
+const shadow = szenario('transit-shadow', { lang: 'en_US' }, `
+    const { dimClass, planShadows } = await import(${JSON.stringify(MODULE('transit-shadow.js'))});
+    const { buildEdgeElements } = await import(${JSON.stringify(MODULE('build-elements.js'))});
+    // Reiner Dim-Klassen-Entscheid je Kante.
+    const strong = dimClass({ isLLDP: true, _transitShadow: 'strong' });
+    const weak   = dimClass({ isLLDP: true, _transitShadow: 'weak' });
+    const none   = dimClass({ isLLDP: true, _transitShadow: '' });
+    const fdb    = dimClass({ isLLDP: false, _transitShadow: 'strong' });
+    // Kollaps-Plan (Inkrement 2): Wave-Lage. Switch 100 meldet AP 200 (echt,
+    // confirmed) und sub1 301 + sub2 302 (strong, durch den AP hindurch). Der AP
+    // meldet die Subs auf seinem Funk-Interface -> AP->sub-Kanten halten sie.
+    const SW='100', AP='200', S1='301', S2='302';
+    const waveEdges = [
+        { id:'e_ap', source:SW, target:AP, isLLDP:true, _transitShadow:'' },
+        { id:'e_s1', source:SW, target:S1, isLLDP:true, _transitShadow:'strong', shadowReporter:SW },
+        { id:'e_s2', source:SW, target:S2, isLLDP:true, _transitShadow:'strong', shadowReporter:SW },
+        { id:'a_s1', source:AP, target:S1, isLLDP:true, _transitShadow:'' },
+        { id:'a_s2', source:AP, target:S2, isLLDP:true, _transitShadow:'' },
+    ];
+    const plan = planShadows(waveEdges);
+    // Gegenprobe: ein strong-sub OHNE anderen Anker darf NICHT kollabieren
+    // (wuerde verwaisen) -> nur dimmen.
+    const orphanEdges = [
+        { id:'o1', source:SW, target:'900', isLLDP:true, _transitShadow:'strong', shadowReporter:SW },
+    ];
+    const orphan = planShadows(orphanEdges);
+    // Und: trägt buildEdgeElements das Backend-Feld durch?
+    const nodes = [ {id:SW,label:'sw',type:'switch'}, {id:S1,label:'sub',type:'switch'}, {id:AP,label:'ap',type:'ap'} ];
+    const bEdges = [ { id:'e0', from:SW, to:S1, src:['lldp'], reporters:[SW],
+        ports:{[SW]:'Gi1/0/5'}, confirmed:false, transit_shadow:'strong', shadow_via:AP, shadow_reporter:SW } ];
+    const els = buildEdgeElements(bEdges, nodes).filter(e => e.data && e.data.isLLDP);
+    const d = els[0] ? els[0].data : {};
+    console.log(JSON.stringify({
+        strong, weak, none, fdb,
+        collapse: [...plan.collapse].sort(),
+        dim:      [...plan.dim].sort(),
+        orphanCollapse: [...orphan.collapse],
+        orphanDim:      [...orphan.dim],
+        carriedTier: d._transitShadow || '',
+        carriedVia:  d.shadowVia || '',
+        carriedReporter: d.shadowReporter || '',
+    }));
+`);
+if (shadow) {
+    pruefe('stark: beide Dim-Klassen',        shadow.strong, 'nt-transit-shadow nt-transit-shadow-strong');
+    pruefe('schwach: nur Basis-Klasse',       shadow.weak,   'nt-transit-shadow');
+    pruefe('nicht markiert: keine Klasse',    shadow.none,   '');
+    pruefe('Nicht-LLDP (FDB): nie gedaempft', shadow.fdb,    '');
+    pruefe('Wave: beide Subs kollabieren',    shadow.collapse, ['e_s1', 'e_s2']);
+    pruefe('Wave: nichts nur-gedimmt (AP-Kanten halten)', shadow.dim, []);
+    pruefe('Verwaisung: NICHT kollabieren',   shadow.orphanCollapse, []);
+    pruefe('Verwaisung: stattdessen dimmen',  shadow.orphanDim, ['o1']);
+    pruefe('Backend-Stufe durchgereicht',     shadow.carriedTier, 'strong');
+    pruefe('echte Anbindung durchgereicht',   shadow.carriedVia,  '200');
+    pruefe('Melder durchgereicht',            shadow.carriedReporter, '100');
+}
+
+// ── Service-Fokus: die "verbindender Switch"-Regel ────────────────────────
+// computeServiceVisible ist die REINE Regel, die die Karte beim Service-Fokus
+// filtert (focus-mode.js). Geprueft wird genau das, was die Roadmap als Risiko
+// nennt: der gemeinsame Switch kommt dazu, ein Switch mit nur EINEM Service-Host
+// nicht, und ein Host ohne gemeinsamen Nachbarn zieht keinen fremden Knoten rein.
+console.log('\n  Service-Fokus: Hosts + der verbindende Switch\n');
+const svc = szenario('service-focus', { lang: 'en_US' }, `
+    const { computeServiceVisible } = await import(${JSON.stringify(MODULE('focus-mode.js'))});
+    // sw1 verbindet a+b (beide im Service); sw2 haengt nur an a; c steht allein,
+    // x ist voellig unbeteiligt.
+    const nodes = [ {id:'a'}, {id:'b'}, {id:'c'}, {id:'sw1'}, {id:'sw2'}, {id:'x'} ];
+    const edges = [
+        { from:'a', to:'sw1' }, { from:'b', to:'sw1' },   // sw1 = gemeinsamer Switch
+        { from:'a', to:'sw2' },                            // sw2 nur an a
+        { from:'x', to:'sw1' },                            // x haengt auch an sw1, ist aber kein Mitglied
+    ];
+    const r1 = computeServiceVisible(nodes, edges, [], ['a','b']);
+    const ids1 = Object.keys(r1.ids).sort();
+
+    // Zwei Hosts ohne gemeinsamen Nachbarn: nur die Hosts, kein Switch.
+    const r2 = computeServiceVisible(nodes, edges, [], ['a','c']);
+    const ids2 = Object.keys(r2.ids).sort();
+
+    // Service-Host nicht in den Daten -> members zaehlt nur die gefundenen.
+    const r3 = computeServiceVisible(nodes, edges, [], ['a','nicht-da']);
+
+    console.log(JSON.stringify({
+        set1: ids1,
+        members1: r1.members,
+        sw1Drin: ids1.indexOf('sw1') >= 0,
+        sw2Draussen: ids1.indexOf('sw2') < 0,
+        xDraussen: ids1.indexOf('x') < 0,
+        set2: ids2,
+        members3: r3.members,
+    }));
+`);
+if (svc) {
+    pruefe('a,b + gemeinsamer sw1 sichtbar',       svc.set1, ['a', 'b', 'sw1']);
+    pruefe('zwei Mitglieder gezaehlt',             svc.members1, 2);
+    pruefe('verbindender Switch kommt dazu',       svc.sw1Drin, true);
+    pruefe('Switch mit nur einem Host bleibt weg', svc.sw2Draussen, true);
+    pruefe('unbeteiligter Knoten bleibt weg',      svc.xDraussen, true);
+    pruefe('kein gemeinsamer Nachbar: nur Hosts',  svc.set2, ['a', 'c']);
+    pruefe('fehlender Host zaehlt nicht mit',      svc.members3, 1);
+}
+
+// serviceStatusText bildet den echten IT-Service-Status (service.get) auf Text ab.
+// Geprueft wird die false-green-Grenze: status 0 ist NICHT "Normal" (SEV_LBL[0]),
+// sondern "Not classified"; -1 ist OK; kein Treffer ist "No linked service", nie
+// ein gruenes OK. Genau die Verwechslung, vor der CLAUDE.md ("ci:ghost") warnt.
+console.log('\n  Service-Status: Abbildung status -> Text\n');
+const svst = szenario('service-status', { lang: 'en_US' }, `
+    const { serviceStatusText } = await import(${JSON.stringify(MODULE('service-status.js'))});
+    console.log(JSON.stringify({
+        ok:       serviceStatusText({ matched: true,  status: -1 }).label,
+        unclass:  serviceStatusText({ matched: true,  status: 0  }).label,
+        average:  serviceStatusText({ matched: true,  status: 3  }).label,
+        disaster: serviceStatusText({ matched: true,  status: 5  }).label,
+        none:     serviceStatusText({ matched: false, status: -1 }).label,
+        noneNull: serviceStatusText(null).label,
+        okMatched:   serviceStatusText({ matched: true, status: -1 }).matched,
+        noneMatched: serviceStatusText({ matched: false, status: -1 }).matched,
+    }));
+`);
+if (svst) {
+    pruefe('status -1 -> OK',                    svst.ok, 'OK');
+    pruefe('status 0 -> Not classified',         svst.unclass, 'Not classified');
+    pruefe('status 0 NICHT "Normal"',            svst.unclass !== 'Normal', true);
+    pruefe('status 3 -> Average',                svst.average, 'Average');
+    pruefe('status 5 -> Disaster',               svst.disaster, 'Disaster');
+    pruefe('kein Treffer -> No linked service',  svst.none, 'No linked service');
+    pruefe('null -> No linked service',          svst.noneNull, 'No linked service');
+    pruefe('Treffer matched=true',               svst.okMatched, true);
+    pruefe('kein Treffer matched=false',         svst.noneMatched, false);
 }
 
 console.log('');

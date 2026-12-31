@@ -34,7 +34,7 @@ final class HostTagParser {
     /**
      * @param array $hosts  hostid => Host-Datensatz (mit 'tags')
      *
-     * @return array{icon_override: array, show_keys: array, links: array, parent: array, uplink: array, expect: array, lldp: array}
+     * @return array{icon_override: array, show_keys: array, links: array, parent: array, uplink: array, expect: array, vpn: array, service: array, lldp: array}
      */
     public static function parse(array $hosts): array {
         // ── 2b. TAG-SCAN: nt:icon, nt:show ────────────────────────────────
@@ -48,6 +48,8 @@ final class HostTagParser {
         $host_parent        = [];   // hid => 'ParentHostname' (nt:parent-Tag → hosts-Kante)
         $host_uplink        = [];   // hid => [ ['host' => 'sw-01', 'port' => 'Gi1/0/8'], ... ]
         $host_expect        = [];   // hid => [{host, port}, ...] (nt:expect → Soll/Ist)
+        $host_vpn           = [];   // hid => [['host'=>'PeerHost','key'=>'<statusItem>'], ...] (nt:vpn → logische VPN-Overlay-Kante)
+        $host_service       = [];   // hid => ['Webshop', ...] (nt:service → Service-Fokus-Mitgliedschaft)
         $host_lldp_names    = [];   // hid => ['sw-core-01', 'SW-CORE-01.lan'] (nt:lldp)
         // Whitelist für nt:icon: nur bekannte Typen, sonst wird ignoriert
         $allowed_icons = ['firewall', 'router', 'switch', 'wireless',
@@ -200,6 +202,78 @@ final class HostTagParser {
                             $host_expect[$hid][] = ['host' => $ziel, 'port' => $port];
                         }
                     }
+                } elseif ($name === 'nt:vpn' && $value !== '') {
+                    // VPN-TUNNEL als LOGISCHE Overlay-Kante: dieser Host hat
+                    // einen Tunnel zu <Peer>. Plattformunabhaengig per Tag, weil
+                    // es fuer WireGuard/OpenVPN keine (gemeinsame) MIB gibt und
+                    // IPsec je Hersteller anders — anders als OSPF/BGP, die per
+                    // SNMP kommen. Mehrere Tunnel je Host erlaubt (Liste, dedup
+                    // nach Peer, gekappt). NUR der Peer-Hostname, KEIN Port: eine
+                    // VPN-Kante ist kein Kabel und zaehlt nie als Weg (edge-class.js).
+                    //
+                    // Inkrement 2 — STATUS (up/down): der Tag darf optional ein
+                    // Status-Item nach dem Peer tragen, getrennt durch '/', genau
+                    // wie nt:expect=<host>/<port>: nt:vpn=<Peer>/<item-key>. Der
+                    // Vollbau liest den letzten Wert dieses Items und faerbt die
+                    // Kante gruen/rot (NetworkTopologyData::vpnEdges). Ohne '/'
+                    // bleibt es beim reinen Zeichnen aus Inkrement 1 (Kante lila).
+                    // Item-Keys fuehren keinen Slash (SNMP: Punkte/Klammern; Agent:
+                    // net.if.status[wg0]), deshalb ist der erste Slash eindeutig
+                    // die Peer/Key-Grenze. Namensaufloesung spaeter in vpnEdges().
+                    $vv = trim($value);
+                    if ($vv !== '' && strlen($vv) <= 512
+                            && !preg_match('/[\x00-\x1F\x7F]/', $vv)) {
+                        $slash = strpos($vv, '/');
+                        $peer  = $slash === false ? $vv : trim(substr($vv, 0, $slash));
+                        $skey  = $slash === false ? '' : trim(substr($vv, $slash + 1));
+                        // Ein zu langer Key darf den Tunnel nicht verschwinden
+                        // lassen (schlimmer als lila ohne Status): Peer behalten,
+                        // nur den Status-Key fallenlassen.
+                        if (strlen($skey) > 255) $skey = '';
+                        if ($peer !== '' && strlen($peer) <= 128) {
+                            $cur = $host_vpn[$hid] ?? [];
+                            $dupIdx = -1;
+                            foreach ($cur as $i => $rec) {
+                                if (strcasecmp((string) $rec['host'], $peer) === 0) { $dupIdx = $i; break; }
+                            }
+                            if ($dupIdx >= 0) {
+                                // Peer schon da. Reihenfolgeunabhaengig: traegt der
+                                // bestehende Eintrag keinen Key, der neue aber einen,
+                                // den Key nachruesten — sonst gewinnt ein frueher
+                                // keyloser Tag und der Status faellt still weg.
+                                if ($cur[$dupIdx]['key'] === '' && $skey !== '') {
+                                    $cur[$dupIdx]['key'] = $skey;
+                                    $host_vpn[$hid] = $cur;
+                                }
+                            } elseif (count($cur) < 32) {
+                                $cur[] = ['host' => $peer, 'key' => $skey];
+                                $host_vpn[$hid] = $cur;
+                            }
+                        }
+                    }
+                } elseif ($name === 'nt:service' && $value !== '') {
+                    // SERVICE-MITGLIEDSCHAFT fuer den Service-Fokus: dieser Host
+                    // gehoert zum Dienst <Label>. Rein deklarativ, es wird NICHTS
+                    // gezeichnet — der Fokus-Mechanismus (focus-mode.js) nimmt das
+                    // Label als Auswahlquelle und blendet die beteiligten Hosts
+                    // plus den verbindenden Switch ein. Bewusst tag-basiert statt
+                    // ueber den Zabbix-Service-Baum: deterministisch, auch wenn der
+                    // Dienst gesund ist (der service.get-Problem-Join in SlaResolver
+                    // zeigt nur Hosts mit offenem Problem). Mehrere Dienste je Host
+                    // erlaubt (Liste, dedup case-insensitiv, gekappt).
+                    $sv = trim($value);
+                    if ($sv !== '' && strlen($sv) <= 128
+                            && !preg_match('/[\x00-\x1F\x7F]/', $sv)) {
+                        $cur = $host_service[$hid] ?? [];
+                        $dup = false;
+                        foreach ($cur as $svc) {
+                            if (strcasecmp((string) $svc, $sv) === 0) { $dup = true; break; }
+                        }
+                        if (!$dup && count($cur) < 16) {
+                            $cur[] = $sv;
+                            $host_service[$hid] = $cur;
+                        }
+                    }
                 } elseif ($name === 'nt:parent' && $value !== '') {
                     // Containment/Hosting: dieser Host laeuft auf $value
                     // (Traeger-Host, z.B. Hypervisor). Erste Angabe gewinnt —
@@ -238,6 +312,8 @@ final class HostTagParser {
             'parent'        => $host_parent,
             'uplink'        => $host_uplink,
             'expect'        => $host_expect,
+            'vpn'           => $host_vpn,
+            'service'       => $host_service,
             'lldp'          => $host_lldp_names,
         ];
     }

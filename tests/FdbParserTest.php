@@ -79,6 +79,7 @@ check('dot1d: zwei Treffer',  count($hits),                           2);
 $h1 = hitFor($hits, 'aa:bb:cc:00:00:01');
 check('mac aus OID-Index',    $h1['mac'] ?? null,                     'aa:bb:cc:00:00:01');
 check('port aufgeloest (Name)', $h1['port'] ?? null,                  'GE0/0/8');
+check('ifindex stabil (Name)', $h1['ifindex'] ?? null,                '8');
 check('ts durchgereicht',     $h1['ts'] ?? null,                      1700);
 check('vlan null bei dot1d',  $h1['vlan'],                            null);
 check('zweiter Port',         hitFor($hits, 'aa:bb:cc:00:00:02')['port'], 'GE0/0/48');
@@ -94,8 +95,12 @@ check('dot1q: port',          $h3['port'] ?? null,                    'GE0/0/8')
 // Fallback: ohne ifName -> ifIndex als Port; ohne basePort -> Bridge-Port.
 $hNoName = FdbParser::parse('sw1', 1, $fdb, $basePort, '');
 check('ohne ifName -> ifIndex', hitFor($hNoName, 'aa:bb:cc:00:00:01')['port'], '8');
+// Der ifIndex bleibt DERSELBE, ob mit Name (GE0/0/8) oder ohne (8) — genau das
+// macht ihn zum stabilen Move-Bezeichner, wenn der ifName-Walk einmal aussetzt.
+check('ifindex trotz fehlendem Name stabil', hitFor($hNoName, 'aa:bb:cc:00:00:01')['ifindex'], '8');
 $hNoBase = FdbParser::parse('sw1', 1, $fdb, '', '');
 check('ohne basePort -> Bridge-Port', hitFor($hNoBase, 'aa:bb:cc:00:00:01')['port'], '5');
+check('ohne basePort -> ifindex leer', hitFor($hNoBase, 'aa:bb:cc:00:00:01')['ifindex'], '');
 
 // Leere Eingabe -> keine Treffer, kein Fehler.
 check('leer -> keine Treffer', count(FdbParser::parse('sw1', 1, '', '', '')), 0);

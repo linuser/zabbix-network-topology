@@ -196,7 +196,11 @@ class NetworkTopologyMaintenance extends NetworkTopologyController {
         // eine fehlgeschlagene Anlage 'ok:true' mit maintenanceid:null, und der
         // Client zeigte einen Erfolgstoast.
         if ($res === false || empty($res['maintenanceids'][0])) {
-            $this->fail(implode('; ', array_column(get_and_clear_messages(), 'message'))
+            // get_and_clear_messages() ist ?array: gibt NULL, wenn der Wrapper
+            // false lieferte ohne eine Meldung zu stapeln. Ohne das ?: [] wuerfe
+            // array_column(null, …) unter PHP 8 einen TypeError — ausgerechnet
+            // auf dem Fehlerpfad, der eine saubere JSON-Meldung liefern soll.
+            $this->fail(implode('; ', array_column(get_and_clear_messages() ?: [], 'message'))
                 ?: _('The maintenance period could not be created.'));
             return;
         }

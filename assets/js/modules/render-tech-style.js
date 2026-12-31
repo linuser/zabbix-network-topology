@@ -61,6 +61,9 @@ export function buildCytoscapeStyle(dark, knotenzahl, sizeFactor) {
         // ein Klick auf ihren AP/Switch blendet nur dessen Clients ein. Ihre Kanten
         // blendet Cytoscape mit aus, sobald ein Endpunkt display:none ist.
         { selector: '.nt-client-hidden', style: { 'display': 'none' }},
+        // Unverbundene Hosts (kantenlos, kein LLDP/CDP): ueber das View-Menue
+        // ausblendbar (unlinked-nodes.js). Dasselbe display:none-Muster wie oben.
+        { selector: '.nt-unlinked-hidden', style: { 'display': 'none' }},
         // VLAN-Filter (vlan-filter.js): was NICHT auf dem gewaehlten VLAN liegt,
         // wird gedimmt statt versteckt -- der Kontext (wo liegt das VLAN im Netz)
         // bleibt. Kanten staerker gedimmt als Knoten, wie beim Pfad-Highlight.
@@ -194,6 +197,25 @@ export function buildCytoscapeStyle(dark, knotenzahl, sizeFactor) {
         { selector: 'edge.bgp-oneside', style: {
             'width': 1.5, 'line-style': 'dotted', 'opacity': 0.55,
         }},
+        // Transit-Shadow (transit-shadow.js, nur mit aktivem Toggle gesetzt):
+        // eine LLDP-Kante, die durch eine transparente Bridge / einen
+        // Fixed-Wireless-AP hindurch gemeldet wurde — der Melder sieht den
+        // Nachbarn an einem Port, an dem auch der echte AP und weitere Geraete
+        // haengen (Fan-out + FDB-Transit). KEIN echtes Kabel an diesem Port.
+        // Deshalb slate-grau, duenn, gepunktet, stark gedaempft — klar
+        // zurueckgenommen gegenueber gruenem LLDP, ohne die Kante zu entfernen.
+        // Klassen-Selektor: hoehere Spezifitaet als 'edge', ueberschreibt sicher.
+        { selector: 'edge.nt-transit-shadow', style: {
+            'width': 1.5, 'line-color': dark ? '#94a3b8' : '#64748b',
+            'line-style': 'dotted', 'target-arrow-shape': 'none',
+            'label': '', 'opacity': 0.5,
+        }},
+        // Starke Stufe (FDB-Transit + bestaetigte Geschwister-Kante am Port =
+        // die echte Anbindung ist bekannt): noch blasser, sie ist am ehesten ein
+        // reiner Durchreicher. Nach .nt-transit-shadow, damit opacity gewinnt.
+        { selector: 'edge.nt-transit-shadow-strong', style: {
+            'opacity': 0.3,
+        }},
         // IP/ARP-abgeleitete L3-Kante (build-elements kind="ip"): der letzte
         // Rueckfall, wo kein Protokoll laeuft. Rose/pink — abgesetzt von teal
         // OSPF, amber BGP, gruenem LLDP, indigo FDB, blauem Internet. Als
@@ -208,6 +230,29 @@ export function buildCytoscapeStyle(dark, knotenzahl, sizeFactor) {
         // Einseitig (nur ein Ende hat die ARP-Zuordnung) -> blasser, gepunktet.
         { selector: 'edge.ip-oneside', style: {
             'width': 1, 'line-style': 'dotted', 'opacity': 0.5,
+        }},
+        // VPN-Overlay-Kante (build-elements kind="vpn"): ein tag-deklarierter
+        // Tunnel ueber der physischen Topologie. LILA + STRICH-PUNKT-Muster —
+        // das Muster nutzt sonst keine Kante, so ist der Tunnel eindeutig als
+        // "logische Leitung" lesbar. Kein Pfeil (ungerichtet), kein Portlabel
+        // (ein Tunnel hat keinen ifIndex). Lila, nicht cyan: cyan traegt schon
+        // die UniFi-WLAN-Zuordnung (traffic.js), ein Tunnel darf damit nicht
+        // verwechselt werden.
+        { selector: 'edge[kind = "vpn"]', style: {
+            'width': 2, 'line-color': dark ? '#c084fc' : '#9333ea',
+            'line-style': 'dashed', 'line-dash-pattern': [6, 3, 1, 3], 'opacity': 0.8,
+            'curve-style': 'unbundled-bezier', 'target-arrow-shape': 'none',
+            'label': '',
+        }},
+        // Inkrement 2 — Tunnelstatus (nt:vpn=<Peer>/<status-item-key>). Nur die
+        // LINIENFARBE wird ueberschrieben; Strich-Punkt-Muster bleibt, der Tunnel
+        // liest sich weiter als logische Leitung. 'unknown' faellt auf die lila
+        // Basisregel oben zurueck — gefaerbt wird nur, was gemessen werden KANN.
+        { selector: 'edge[kind = "vpn"][vpnStatus = "up"]', style: {
+            'line-color': dark ? '#4ade80' : '#16a34a',
+        }},
+        { selector: 'edge[kind = "vpn"][vpnStatus = "down"]', style: {
+            'line-color': dark ? '#f87171' : '#dc2626', 'opacity': 0.95,
         }},
         { selector: 'edge[?_isInternetEdge]', style: {
             // Internet-Uplinks visuell als kräftige blaue Linie
@@ -323,6 +368,15 @@ export function buildCytoscapeStyle(dark, knotenzahl, sizeFactor) {
             'underlay-color': dark ? '#ef4444' : '#dc2626', 'underlay-opacity': 0.42,
             'underlay-padding': 7,
         }},
+        // IP-Konflikt/Impersonation (Toggle "Conflicts"): auf die IP dieses
+        // Geraets antwortet eine fremde MAC. Halo hinter dem Knoten, der
+        // Severity-Ring (bgImage) bleibt sichtbar. BEWUSST Fuchsia — die anderen
+        // Halos sind Orange (SPOF) / Gruen-Amber-Rot (Resilience); eine
+        // Sicherheits-/Diagnose-Aussage braucht eine eigene, nicht belegte Farbe.
+        { selector: 'node.nt-ip-conflict', style: {
+            'underlay-color': dark ? '#e879f9' : '#c026d3', 'underlay-opacity': 0.5,
+            'underlay-padding': 9,
+        }},
         // Soll/Ist-Overlay: eine ERWARTETE Verbindung (nt:expect), die NICHT
         // gemessen wird — rot gestrichelt zwischen den beiden Hosts, mit Label.
         // Eine GEZEICHNETE Kante (kein Halo), weil die Verbindung real fehlt;
@@ -339,6 +393,26 @@ export function buildCytoscapeStyle(dark, knotenzahl, sizeFactor) {
             'label': 'data(tLabel)',
             'font-size': 9,
             'color': dark ? '#fca5a5' : '#b91c1c',
+            'text-background-color': dark ? '#1e293b' : '#ffffff',
+            'text-background-opacity': 0.85,
+            'text-background-padding': 2,
+        }},
+        // Link-state-Guess: erratenes, ueber viele Laeufe bestaetigtes Kabel, das
+        // LLDP/CDP nicht meldet. guess-links.js injiziert es, Toggle-Aus entfernt
+        // es. Bewusst GEPUNKTET und blass (ein Vorschlag, keine Messung) und in
+        // eigener Farbe (Teal) — klar getrennt von expected (rot) und fdb (indigo).
+        { selector: 'edge.nt-guess', style: {
+            'width': 2,
+            'line-color': dark ? '#2dd4bf' : '#0d9488',
+            'line-style': 'dotted',
+            'line-dash-pattern': [2, 5],
+            'curve-style': 'bezier',
+            'target-arrow-shape': 'none',
+            'opacity': 0.8,
+            'z-index': 24,
+            'label': 'data(tLabel)',
+            'font-size': 9,
+            'color': dark ? '#5eead4' : '#0f766e',
             'text-background-color': dark ? '#1e293b' : '#ffffff',
             'text-background-opacity': 0.85,
             'text-background-padding': 2,

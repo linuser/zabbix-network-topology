@@ -70,8 +70,15 @@ class NetworkTopologyFaceplate extends NetworkTopologyController {
         }
 
         // Rechte: host.get liefert nur, was der Benutzer sehen darf.
+        // selectMacros: Host-Ebene der optischen Schwellen ({$NT.OPTICAL.*}) —
+        // ueberschreibt die Template-Defaults, die weiter unten geholt werden.
+        // selectTags: die nt:service-Zugehoerigkeit, damit die Widget-Fusszeile
+        // zeigen kann, welchem Dienst dieser Switch dient (Per-Host-Pendant zum
+        // Service-Fokus der Karte — ein Dashboard-Widget filtert die Karte nicht).
         $hosts = API::Host()->get([
             'output'  => ['hostid', 'host', 'name'],
+            'selectMacros' => ['macro', 'value'],
+            'selectTags'   => ['tag', 'value'],
             'hostids' => [$hostid],
         ]);
         if (!$hosts) {
@@ -79,6 +86,21 @@ class NetworkTopologyFaceplate extends NetworkTopologyController {
             return;
         }
         $host = $hosts[0];
+
+        // nt:service-Mitgliedschaft dieses Hosts (fuer die Fusszeile). Gleiche
+        // Disziplin wie HostTagParser::nt:service: trim, <=128 Zeichen, keine
+        // Steuerzeichen, case-insensitiv entduplert, gekappt — damit Widget und
+        // Karte denselben Dienst gleich benennen (Handkopie der Validierung, die
+        // Regel liegt bewusst nur an einer fachlichen Stelle, hier gespiegelt).
+        $services = [];
+        foreach ($host['tags'] ?? [] as $tg) {
+            if (($tg['tag'] ?? '') !== 'nt:service') continue;
+            $sv = trim((string) ($tg['value'] ?? ''));
+            if ($sv === '' || strlen($sv) > 128 || preg_match('/[\x00-\x1F\x7F]/', $sv)) continue;
+            $dup = false;
+            foreach ($services as $s) { if (strcasecmp($s, $sv) === 0) { $dup = true; break; } }
+            if (!$dup && count($services) < 16) $services[] = $sv;
+        }
 
         // Nur die Interface-, PoE- und LLDP-Items. searchByAny mit Wildcards
         // haelt den Request klein, auch auf einem Core-Switch mit tausenden
@@ -97,6 +119,8 @@ class NetworkTopologyFaceplate extends NetworkTopologyController {
                 // PoE: Klasse je Port (pethPsePortPowerClassifications) und das
                 // Switch-Budget (nt.poe.nominal/used aus nt_poe_snmp).
                 'pethPsePortPowerClassifications*', 'nt.poe.nominal', 'nt.poe.used',
+                // SFP-Optik je Port (RX/TX dBm, Temp) aus nt_optical_snmp.
+                'nt.optical.*',
                 // nt.stp.walk traegt die BRIDGE-MIB-Tabellen fuer das zweite
                 // Loop-Ende (StpLoopResolver dekodiert daraus den Partner-Port).
                 'nt.stp.walk',
@@ -132,7 +156,7 @@ class NetworkTopologyFaceplate extends NetworkTopologyController {
             'search'    => ['key_' => [
                 'nt.if.stp[*', 'nt.stp.walk',
                 'pethPsePortDetectionStatus*', 'pethPsePortPowerClassifications*',
-                'nt.poe.nominal', 'nt.poe.used',
+                'nt.poe.nominal', 'nt.poe.used', 'nt.optical.*',
             ]],
             'searchByAny'            => true,
             'searchWildcardsEnabled' => true,
@@ -168,7 +192,28 @@ class NetworkTopologyFaceplate extends NetworkTopologyController {
             }
         }
 
-        $face = FaceplateBuilder::build($items, $layout, $problems);
+        // Optische Schwellen: Template-Ebene (niedrigere Prioritaet) + Host-Ebene
+        // (gewinnt). Nur gesetzte, numerische Grenzen zaehlen; eine leere Grenze
+        // (Template-Default '') wird NICHT geprueft, also faerbt nichts, solange
+        // der Betreiber nichts setzt. SFP-Pegel sind optik-typabhaengig — ein
+        // geratener Default faerbt gesunde Module falsch (CLAUDE.md).
+        $macros = [];
+        $tpls = API::Template()->get([
+            'output'       => [],
+            'selectMacros' => ['macro', 'value'],
+            'hostids'      => [$hostid],
+        ]);
+        foreach ($tpls as $tpl) {
+            foreach ($tpl['macros'] ?? [] as $m) {
+                $macros[(string) $m['macro']] = (string) $m['value'];
+            }
+        }
+        foreach ($host['macros'] ?? [] as $m) {
+            $macros[(string) $m['macro']] = (string) $m['value'];
+        }
+        $optical_thr = self::parseOpticalThresholds($macros);
+
+        $face = FaceplateBuilder::build($items, $layout, $problems, $optical_thr);
 
         // Verlauf der PoE-Auslastung (nt.poe.used, Watt) — nur wenn der Switch
         // ueberhaupt ein Budget liefert. Als kleine Sparkline neben der
@@ -180,6 +225,7 @@ class NetworkTopologyFaceplate extends NetworkTopologyController {
             ? $this->poeUsedHistory($items) : [];
         $payload = ['host' => (string) ($host['name'] ?: $host['host'])] + $face
             + ['poe_history' => $poe_history]
+            + ['services' => $services]
             + ['truncated' => count($items) >= self::MAX_ITEMS];
 
         // Einmal kodieren: die Laenge braucht das Diag-Log, den Text die Antwort.
@@ -239,6 +285,46 @@ class NetworkTopologyFaceplate extends NetworkTopologyController {
             $werte[] = (float) $h['value'];
         }
         return self::ausduennen($werte, self::POE_HISTORY_POINTS);
+    }
+
+    /**
+     * {$NT.OPTICAL.*}-Makros in die Schwellen-Struktur fuer FaceplateBuilder
+     * uebersetzen. Nur numerische Werte zaehlen; '' oder nicht-numerisch = nicht
+     * gesetzt = nicht geprueft. Temperatur nur Hochseite.
+     *
+     * @param array<string,string> $macros  macro => value (Host ueber Template gemerged)
+     * @return array{rx?:array,tx?:array,temp?:array}
+     */
+    private static function parseOpticalThresholds(array $macros): array {
+        $num = static function (string $key) use ($macros): ?float {
+            $v = $macros[$key] ?? '';
+            return is_numeric($v) ? (float) $v : null;
+        };
+        $out = [];
+        foreach (['RX' => 'rx', 'TX' => 'tx'] as $M => $k) {
+            $band = [];
+            foreach ([
+                'WARN.LOW'  => 'warnLow',  'CRIT.LOW'  => 'critLow',
+                'WARN.HIGH' => 'warnHigh', 'CRIT.HIGH' => 'critHigh',
+            ] as $suf => $slot) {
+                $v = $num('{$NT.OPTICAL.' . $M . '.' . $suf . '}');
+                if ($v !== null) {
+                    $band[$slot] = $v;
+                }
+            }
+            if ($band) {
+                $out[$k] = $band;
+            }
+        }
+        $temp = [];
+        $w = $num('{$NT.OPTICAL.TEMP.WARN}');
+        $c = $num('{$NT.OPTICAL.TEMP.CRIT}');
+        if ($w !== null) { $temp['warn'] = $w; }
+        if ($c !== null) { $temp['crit'] = $c; }
+        if ($temp) {
+            $out['temp'] = $temp;
+        }
+        return $out;
     }
 
     /**

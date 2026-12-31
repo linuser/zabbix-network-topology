@@ -34,6 +34,8 @@ import { saveSnapshot, loadSnapshot, clearSnapshot, formatSnapshotAge } from './
 import { t } from './i18n.js';
 import { nticon } from './nt-icons.js';
 import { seiteIstDunkel, resetAdaptiveTheme, paintAdaptive } from './utils.js';
+import { anyFilterActive } from './sev-filter.js';
+import { setServiceFocus, clearFocus, isServiceFocusActive, getServiceFocusIds } from './focus-mode.js';
 
 // Zabbix links its theme as assets/styles/<theme>.css — dark-theme and
 // hc-dark are the dark ones. No more knowledge of the Zabbix page is needed;
@@ -97,20 +99,25 @@ let _onMgmtRerender = null;
 //
 // 'needs' spiegelt, was das Backend prueft: compliance >= ZABBIX_ADMIN,
 // diag === SUPER_ADMIN.
+// overflow:true -> der Tab steht nicht als eigener Button in der Leiste, sondern
+// im "More"-Dropdown rechts neben den Kern-Tabs. Kern (ohne Flag) sind die
+// taeglichen Sichten: Technical (die Karte), Management, Table, Health. Der Rest
+// (Standort-/Analyse-/Diagnose-Sichten) wandert ins Menue — 11 Tabs in einer
+// Reihe waren zu wuchtig. Reihenfolge im DEFS bleibt die Reihenfolge im Dropdown.
 const TAB_DEFS = [
     { id: 'nt-tab-tech',       key: 'tabs.tech',       tab: 'tech'   },
     { id: 'nt-tab-mgmt',       key: 'tabs.mgmt',       tab: 'mgmt'   },
-    { id: 'nt-tab-sites',      key: 'tabs.sites',      tab: 'sites'  },
     { id: 'nt-tab-tree',       key: 'tabs.table',      tab: 'tree'   },
-    { id: 'nt-tab-geo',        key: 'tabs.geo',        tab: 'geo'    },
-    { id: 'nt-tab-plan',       key: 'tabs.plan',       tab: 'plan'   },
     { id: 'nt-tab-health',     key: 'tabs.health',     tab: 'health' },
-    { id: 'nt-tab-stats',      key: 'tabs.stats',      tab: 'stats'  },
-    { id: 'nt-tab-lldpq',      key: 'tabs.lldpq',      tab: 'lldpq',      dataOptional: true },
+    { id: 'nt-tab-sites',      key: 'tabs.sites',      tab: 'sites',  overflow: true },
+    { id: 'nt-tab-geo',        key: 'tabs.geo',        tab: 'geo',    overflow: true },
+    { id: 'nt-tab-plan',       key: 'tabs.plan',       tab: 'plan',   overflow: true },
+    { id: 'nt-tab-stats',      key: 'tabs.stats',      tab: 'stats',  overflow: true },
+    { id: 'nt-tab-lldpq',      key: 'tabs.lldpq',      tab: 'lldpq',      overflow: true, dataOptional: true },
     // Compliance zeigt Security-Posture pro Host ("Agent ohne TLS",
     // SNMP-Versionen) — nur fuer Admins.
-    { id: 'nt-tab-compliance', key: 'tabs.compliance', tab: 'compliance', dataOptional: true, needs: 'admin' },
-    { id: 'nt-tab-diag',       key: 'tabs.diag',       tab: 'diag',       dataOptional: true, needs: 'superadmin' },
+    { id: 'nt-tab-compliance', key: 'tabs.compliance', tab: 'compliance', overflow: true, dataOptional: true, needs: 'admin' },
+    { id: 'nt-tab-diag',       key: 'tabs.diag',       tab: 'diag',       overflow: true, dataOptional: true, needs: 'superadmin' },
 ];
 
 function mayUseTab(def) {
@@ -147,71 +154,154 @@ export function ensureBaseToolbar(wrap) {
     const TABS = TAB_DEFS.filter(mayUseTab).map(function(d) {
         const o = { id: d.id, lbl: t(d.key), tab: d.tab };
         if (d.dataOptional) o.dataOptional = true;
+        if (d.overflow) o.overflow = true;
         return o;
     });
     const isSuperAdmin = !!(window.NT_CONFIG && window.NT_CONFIG.is_super_admin);
 
-    if (!document.getElementById('nt-tab-wrap')) {
-        const tw = document.createElement('div');
-        tw.id = 'nt-tab-wrap';
-        // Zehn+ Tabs: die Leiste darf NICHT umbrechen (sonst rutscht die halbe
-        // Toolbar in eine zweite Zeile). Stattdessen scrollt die Tab-Zone bei
-        // Platzmangel horizontal (flex-shrink:1 + min-width:0 + overflow-x), die
-        // Menues rechts bleiben erreichbar. Der aktive Tab wird unten in Sicht
-        // gescrollt.
-        // margin-right:auto pinnt die Tab-Zone links und schiebt alles danach
-        // (Direktaktionen + Menues) nach rechts — robust gegen justify-content:
-        // flex-end + flex-wrap, sodass die Tabs auf KEINEM Tab nach rechts springen.
-        tw.style.cssText = 'display:flex;flex-wrap:nowrap;gap:2px;margin-right:auto;'
-                         + 'padding-right:8px;border-right:1px solid var(--nt-line,#e2e8f0);'
-                         + 'overflow-x:auto;overflow-y:hidden;min-width:0;flex-shrink:1;'
-                         + 'scrollbar-width:thin';
-        TABS.forEach(function(item) {
-            const b = document.createElement('button');
-            b.id = item.id; b.textContent = item.lbl;
-            b.className = 'btn-alt btn-small';
-            b.style.margin = '0';
-            b.style.flexShrink = '0';   // Tab-Buttons behalten ihre Breite, Zone scrollt
-            b.addEventListener('click', function() {
-                const d = window._ntLastData || {};
-                // Diag-Tab braucht keine Hosts-Daten (rein Stats)
-                if (!item.dataOptional && (!d.nodes || !d.nodes.length)) return;
-                if (window.switchTab) window.switchTab(item.tab, wrap, d.nodes || [], d.edges || [], d.url || '');
-            });
-            tw.appendChild(b);
-        });
-        bar.insertBefore(tw, bar.firstChild);
-    }
-    // Falls Diag-Tab nachtraeglich noetig ist (z.B. NT_CONFIG kommt spaeter): ergaenzen
-    if (isSuperAdmin && !document.getElementById('nt-tab-diag')) {
-        const tw = document.getElementById('nt-tab-wrap');
+    // Ein Tab-Button (Kern wie Overflow nutzen denselben Klick: no-data-Guard
+    // ausser bei dataOptional, dann switchTab).
+    // afterSwitch (optional) laeuft NUR nach einem echten Tab-Wechsel. Die
+    // Overflow-Buttons geben _closeAllMenuPops mit, damit das More-Dropdown nicht
+    // schon bei einem no-data-No-op schliesst: tat es das (frueher ein zweiter,
+    // bedingungsloser Close-Listener), sah der Nutzer bei leerem Graphen das Menue
+    // zugehen, ohne Wechsel und ohne Grund — der no-data-Guard blieb unsichtbar.
+    function _mkTabBtn(item, afterSwitch) {
         const b = document.createElement('button');
-        b.id = 'nt-tab-diag'; b.textContent = t('tabs.diag');
+        b.id = item.id; b.textContent = item.lbl;
         b.className = 'btn-alt btn-small';
         b.style.margin = '0';
         b.style.flexShrink = '0';
         b.addEventListener('click', function() {
             const d = window._ntLastData || {};
-            if (window.switchTab) window.switchTab('diag', wrap, d.nodes || [], d.edges || [], d.url || '');
+            if (!item.dataOptional && (!d.nodes || !d.nodes.length)) return;
+            if (window.switchTab) window.switchTab(item.tab, wrap, d.nodes || [], d.edges || [], d.url || '');
+            if (afterSwitch) afterSwitch();
         });
-        if (tw) tw.appendChild(b);
+        return b;
     }
 
-    // Aktiven Tab-State immer aktualisieren (auch wenn Tabs schon existieren)
+    if (!document.getElementById('nt-tab-zone')) {
+        // Tab-Zone: Kern-Tabs (koennen bei Platzmangel horizontal scrollen) und
+        // das "More"-Dropdown als GESCHWISTER. Der Dropdown-Pop darf NICHT in die
+        // scrollende tab-wrap — overflow-x:auto erzwingt overflow-y:auto, das
+        // clippt den nach unten aufklappenden Pop. Darum zwei Elemente nebeneinander.
+        // margin-right:auto an der Zone pinnt Tabs+More links und schiebt die
+        // Menues rechts (robust gegen justify-content:flex-end + flex-wrap).
+        const tz = document.createElement('div');
+        tz.id = 'nt-tab-zone';
+        // flex-shrink:1 + min-width:0 MUESSEN hier stehen (wie frueher am
+        // tab-wrap): sonst schrumpft die Zone nicht, die Bar bricht um und die
+        // Tabs rutschen nach rechts. Die innere tab-wrap scrollt dann horizontal.
+        tz.style.cssText = 'display:flex;align-items:center;margin-right:auto;'
+                         + 'padding-right:8px;border-right:1px solid var(--nt-line,#e2e8f0);'
+                         + 'min-width:0;flex-shrink:1';
+
+        const tw = document.createElement('div');
+        tw.id = 'nt-tab-wrap';
+        tw.style.cssText = 'display:flex;flex-wrap:nowrap;gap:2px;'
+                         + 'overflow-x:auto;overflow-y:hidden;min-width:0;flex-shrink:1;'
+                         + 'scrollbar-width:thin';
+        TABS.filter(function(x) { return !x.overflow; })
+            .forEach(function(item) { tw.appendChild(_mkTabBtn(item)); });
+        tz.appendChild(tw);
+
+        // "More"-Dropdown fuer die Overflow-Tabs (Standort/Analyse/Diagnose).
+        // Eigenes position:relative-Wrap + position:absolute-Pop mit
+        // data-nt-menu-pop -> von der Menue-Maschinerie gestylt und per
+        // Outside-Klick geschlossen (wie Layers/View).
+        const overflow = TABS.filter(function(x) { return x.overflow; });
+        if (overflow.length) {
+            _ensureMenuStyle();
+            _ensureMenuOutsideHandler();
+            const mw = document.createElement('div');
+            mw.id = 'nt-tab-more-wrap';
+            mw.style.cssText = 'position:relative;flex-shrink:0;margin-left:2px';
+            const mb = document.createElement('button');
+            mb.id = 'nt-tab-more';
+            mb.className = 'btn-alt btn-small';
+            mb.style.margin = '0';
+            mb.textContent = t('tabs.more') + ' ';
+            mb.insertAdjacentHTML('beforeend', nticon('chevron-down', 14));
+            mb.dataset.ntMenuTrigger = '1';
+            mb.setAttribute('aria-haspopup', 'true');
+            mb.setAttribute('aria-expanded', 'false');
+            const mp = document.createElement('div');
+            mp.id = 'nt-tab-more-pop';
+            mp.dataset.ntMenuPop = '1';
+            mp.style.cssText = 'display:none;position:absolute;top:100%;left:0;'
+                + 'background:#fff;border:1px solid #cbd5e1;border-radius:6px;'
+                + 'box-shadow:0 6px 20px rgba(0,0,0,0.14);padding:6px;min-width:150px;'
+                + 'z-index:9000;margin-top:4px';
+            overflow.forEach(function(item) {
+                const b = _mkTabBtn(item, _closeAllMenuPops);   // nur nach echtem Wechsel schliessen
+                b.style.removeProperty('flex-shrink');   // Menue-Zeile, CSS uebernimmt
+                mp.appendChild(b);
+            });
+            mb.addEventListener('click', function(e) {
+                e.stopPropagation();
+                const wasOpen = mp.style.display !== 'none' && mp.style.display !== '';
+                _closeAllMenuPops();
+                if (!wasOpen) { mp.style.display = 'block'; mb.setAttribute('aria-expanded', 'true'); }
+            });
+            mw.appendChild(mb);
+            mw.appendChild(mp);
+            tz.appendChild(mw);
+        }
+
+        bar.insertBefore(tz, bar.firstChild);
+    }
+    // Falls Diag-Tab nachtraeglich noetig ist (NT_CONFIG kommt spaeter): ins
+    // More-Dropdown ergaenzen (Diag ist ein Overflow-Tab).
+    if (isSuperAdmin && !document.getElementById('nt-tab-diag')) {
+        const mp = document.getElementById('nt-tab-more-pop');
+        if (mp) {
+            const b = _mkTabBtn({ id: 'nt-tab-diag', lbl: t('tabs.diag'), tab: 'diag', dataOptional: true }, _closeAllMenuPops);
+            b.style.removeProperty('flex-shrink');
+            mp.appendChild(b);
+        }
+    }
+
+    // Aktiven Tab-State immer aktualisieren (auch wenn Tabs schon existieren).
+    // Overflow-Zeilen brauchen !important (die Menue-CSS erzwingt sonst
+    // transparent); der More-Trigger spiegelt, welche Sicht im Dropdown aktiv ist.
+    let _activeOverflowLbl = null;
     TABS.forEach(function(item) {
         const b = document.getElementById(item.id);
-        if (b) {
-            const active = activeTab === item.tab;
-            b.style.background = active ? '#3b82f6' : '';
-            b.style.color      = active ? '#fff'    : '';
-            // Ist die Tab-Zone gescrollt, den aktiven Tab in Sicht holen — aber
-            // NUR bei echtem Tab-Wechsel (sonst scrollt ein Snapshot-Klick o.Ae.
-            // ungewollt). block:'nearest' vermeidet ein Scrollen der ganzen Seite.
-            if (active && tabChanged && b.scrollIntoView) {
-                try { b.scrollIntoView({ block: 'nearest', inline: 'nearest' }); } catch (e) {}
+        if (!b) return;
+        const active = activeTab === item.tab;
+        if (item.overflow) {
+            if (active) {
+                b.style.setProperty('background', '#3b82f6', 'important');
+                b.style.setProperty('color', '#fff', 'important');
+                _activeOverflowLbl = item.lbl;
             }
+            else {
+                b.style.removeProperty('background');
+                b.style.removeProperty('color');
+            }
+            return;
+        }
+        b.style.background = active ? '#3b82f6' : '';
+        b.style.color      = active ? '#fff'    : '';
+        // Ist die Tab-Zone gescrollt, den aktiven Tab in Sicht holen — aber NUR
+        // bei echtem Tab-Wechsel (sonst scrollt ein Snapshot-Klick o.Ae.
+        // ungewollt). block:'nearest' vermeidet ein Scrollen der ganzen Seite.
+        if (active && tabChanged && b.scrollIntoView) {
+            try { b.scrollIntoView({ block: 'nearest', inline: 'nearest' }); } catch (e) {}
         }
     });
+    const _moreBtn = document.getElementById('nt-tab-more');
+    if (_moreBtn) {
+        const on = _activeOverflowLbl !== null;
+        _moreBtn.style.background = on ? '#3b82f6' : '';
+        _moreBtn.style.color      = on ? '#fff'    : '';
+        // Aktive Overflow-Sicht am Trigger zeigen ("More: Geo"), damit der Nutzer
+        // sieht, dass sein aktueller Tab im Dropdown steckt. textContent loescht
+        // das Chevron-SVG -> danach neu einsetzen (idempotent).
+        _moreBtn.textContent = (on ? t('tabs.more') + ': ' + _activeOverflowLbl : t('tabs.more')) + ' ';
+        _moreBtn.insertAdjacentHTML('beforeend', nticon('chevron-down', 14));
+    }
     _lastScrolledTab = activeTab;
 
     // Snapshot/Diff-Buttons (einmal anlegen). Snapshot speichert den
@@ -328,6 +418,11 @@ export function setGraphToolbarVisible(visible) {
 function _closeAllMenuPops() {
     document.querySelectorAll('[data-nt-menu-pop]').forEach(function(p) {
         p.style.display = 'none';
+    });
+    // aria-expanded der Trigger zentral synchron halten — Schliessen kommt aus
+    // mehreren Pfaden (Outside-Klick, anderes Menue oeffnen, Item waehlen).
+    document.querySelectorAll('[data-nt-menu-trigger]').forEach(function(tr) {
+        tr.setAttribute('aria-expanded', 'false');
     });
 }
 
@@ -484,6 +579,8 @@ function _mkMenuShell(id, label) {
     btn.textContent = label + ' ';
     btn.insertAdjacentHTML('beforeend', nticon('chevron-down', 14));
     btn.dataset.ntMenuTrigger = '1';
+    btn.setAttribute('aria-haspopup', 'true');
+    btn.setAttribute('aria-expanded', 'false');
     wrap.appendChild(btn);
     const pop = document.createElement('div');
     pop.id = id + '-pop';
@@ -497,7 +594,7 @@ function _mkMenuShell(id, label) {
         e.stopPropagation();
         const wasOpen = pop.style.display !== 'none' && pop.style.display !== '';
         _closeAllMenuPops();
-        if (!wasOpen) pop.style.display = 'block';
+        if (!wasOpen) { pop.style.display = 'block'; btn.setAttribute('aria-expanded', 'true'); }
     });
     return wrap;
 }
@@ -555,6 +652,110 @@ function _orderMenu(menuId, ids) {
     });
 }
 
+// Aktiv-Punkt am "Severity"-Trigger: sichtbar, sobald ein Severity-/Offline-/
+// SLA-Filter scharf ist. Der Punkt ist ein fixes Kind des Trigger-Buttons;
+// hier wird nur seine Sichtbarkeit umgeschaltet. Farbe fest (kein Theme-Token):
+// der Trigger-Button selbst traegt bereits feste Farben wie die anderen Menues.
+function _syncSevTrigger() {
+    const dot = document.getElementById('nt-sev-active-dot');
+    if (!dot) return;
+    dot.style.display = anyFilterActive() ? 'inline-block' : 'none';
+}
+
+// Service-Picker: Label → Host-Ids aus window._ntLastData.nodes (dieselbe
+// Quelle wie das Detailpanel — eine Wahrheit, kein Extra-API-Call). So kann man
+// einen Dienst direkt aus der Toolbar fokussieren, ohne erst einen Mitglieds-
+// Host suchen und anklicken zu muessen (die bisher einzige Einstiegsstelle).
+function _serviceMembership() {
+    const nodes = (window._ntLastData && window._ntLastData.nodes) || [];
+    const map = {};   // key(lower) -> { label, ids:[] }
+    nodes.forEach(function(n) {
+        const svs = n.services || [];
+        for (let i = 0; i < svs.length; i++) {
+            const label = String(svs[i]);
+            const key = label.toLowerCase();
+            if (!map[key]) map[key] = { label: label, ids: [] };
+            map[key].ids.push(String(n.id));
+        }
+    });
+    return map;
+}
+
+// Die Dienst-Zeilen im Popup neu bauen. Dynamisch (Dienste wechseln je Karte),
+// deshalb bei jedem regroupToolbar-Lauf frisch; der Pop traegt nichts anderes,
+// also darf er ganz geleert werden. Kein Dienst in der Karte -> Menue versteckt.
+function _populateServiceMenu() {
+    const wrap = document.getElementById('nt-menu-service-wrap');
+    const pop  = document.getElementById('nt-menu-service-pop');
+    const btn  = document.getElementById('nt-menu-service');
+    if (!wrap || !pop || !btn) return;
+
+    const map = _serviceMembership();
+    const keys = Object.keys(map).sort(function(a, b) {
+        return map[a].label.localeCompare(map[b].label);
+    });
+
+    wrap.style.display = keys.length ? 'inline-block' : 'none';
+
+    // Aktiv-Punkt am Trigger (einmalig einhaengen, wie beim Severity-Menue).
+    if (!document.getElementById('nt-service-active-dot')) {
+        const d = document.createElement('span');
+        d.id = 'nt-service-active-dot';
+        d.style.cssText = 'width:7px;height:7px;border-radius:50%;'
+            + 'background:#f97316;display:none;margin-right:5px;flex-shrink:0';
+        btn.style.display = 'inline-flex';
+        btn.style.alignItems = 'center';
+        btn.insertBefore(d, btn.firstChild);
+    }
+    const dot = document.getElementById('nt-service-active-dot');
+    const active = isServiceFocusActive();
+    if (dot) dot.style.display = active ? 'inline-block' : 'none';
+
+    pop.textContent = '';
+    if (!keys.length) return;
+
+    const activeIds = getServiceFocusIds();
+    const activeKey = activeIds ? activeIds.slice().sort().join(',') : null;
+
+    // "Clear focus" nur wenn ein Dienst fokussiert ist — raeumt zur Gesamtkarte.
+    if (active) {
+        const clr = document.createElement('button');
+        clr.textContent = t('focus.clear');
+        clr.addEventListener('click', function(e) {
+            e.stopPropagation();
+            _closeAllMenuPops();
+            clearFocus();
+        });
+        pop.appendChild(clr);
+    }
+
+    keys.forEach(function(k) {
+        const svc = map[k];
+        const isActive = activeKey !== null
+            && svc.ids.slice().sort().join(',') === activeKey;
+        const row = document.createElement('button');
+        // Label + Mitgliederzahl; aktive Zeile mit Haken. Label via textContent
+        // (nt:service-Wert kommt aus Zabbix -> keine XSS-Flaeche).
+        row.textContent = (isActive ? '\u2713 ' : '') + svc.label + '  (' + svc.ids.length + ')';
+        row.addEventListener('click', function(e) {
+            e.stopPropagation();
+            _closeAllMenuPops();
+            setServiceFocus(svc.ids, svc.label);
+        });
+        pop.appendChild(row);
+    });
+}
+
+// Einmaliger Listener: sev-filter.js feuert 'nt-sevfilter-change' bei JEDER
+// Filteraenderung (auch via KPI-Kachel, die nicht im Dropdown sitzt), damit der
+// Aktiv-Punkt auch dann nachzieht, wenn der Trigger gar nicht geklickt wurde.
+let _sevChangeBound = false;
+function _ensureSevChangeHandler() {
+    if (_sevChangeBound) return;
+    _sevChangeBound = true;
+    document.addEventListener('nt-sevfilter-change', _syncSevTrigger);
+}
+
 function regroupToolbar() {
     _ensureMenuOutsideHandler();
     _ensureMenuStyle();
@@ -563,6 +764,7 @@ function regroupToolbar() {
 
     // Menu-Shells anlegen (idempotent). Reihenfolge im DOM: Ebenen, Anzeige,
     // Layout, Werkzeuge.
+    const mService = _mkMenuShell('nt-menu-service', t('toolbar.menu.service'));
     const mLayers = _mkMenuShell('nt-menu-layers', t('toolbar.menu.layers'));
     const mView   = _mkMenuShell('nt-menu-view',   t('toolbar.menu.view'));
     const mLayout = _mkMenuShell('nt-menu-layout', t('toolbar.menu.layout'));
@@ -573,7 +775,27 @@ function regroupToolbar() {
     // sichtbar und pinnt die Tabs links, egal ob die Leiste umbricht oder — bei
     // vielen graph-only ausgeblendeten Items (Table/Mgmt/Geo) — freien Platz hat
     // und per justify-content:flex-end sonst alles nach rechts packen wuerde.
-    [mLayers, mView, mLayout, mTools].forEach(function(m) { bar.appendChild(m); });
+    // Die vier Menues (Ebenen/Anzeige/Layout/Werkzeuge) als EINE Gruppe, die
+    // zusammen umbricht statt einzeln. Ohne das wandert bei voll belegter Leiste
+    // (vor allem die ~550px breite Severity-Legende) nur das letzte Menue
+    // (Werkzeuge) allein in eine zweite Zeile — das sah aus wie ein
+    // Umbruch-Unfall, eine ganze Reihe fuer einen Button. inline-flex + nowrap
+    // haelt die vier beisammen: entweder passen alle in Zeile 1, oder sie bilden
+    // gemeinsam eine saubere Menue-Reihe. Die Popups sitzen weiter an ihren
+    // -wrap-Shells (position:relative je Shell), das Gruppieren verschiebt sie
+    // nicht; die Graph-Hide-Selektoren greifen per id, unabhaengig vom Elternteil.
+    let mGroup = document.getElementById('nt-menu-group');
+    if (!mGroup) {
+        mGroup = document.createElement('div');
+        mGroup.id = 'nt-menu-group';
+        mGroup.style.cssText = 'display:inline-flex;align-items:center;flex-wrap:nowrap';
+    }
+    bar.appendChild(mGroup);
+    // Service-Picker links in der Gruppe (ein Fokus-Einstieg, thematisch bei
+    // Layers). Baut seine Zeilen dynamisch und blendet sich aus, wenn die Karte
+    // keine nt:service-Dienste traegt.
+    [mService, mLayers, mView, mLayout, mTools].forEach(function(m) { mGroup.appendChild(m); });
+    _populateServiceMenu();
 
     // Karten-Overlays gebuendelt in "Ebenen" (Layers) statt lose auf der Bar —
     // sie sind alle "was wird ueber die Karte gelegt". _moveIntoMenu no-op't,
@@ -583,17 +805,24 @@ function regroupToolbar() {
     // umfaerben/hervorheben. Reihenfolge und Ueberschriften geben die Trennung.
     _menuSection('nt-menu-layers', 'nt-sec-layers-sources', t('toolbar.menu.sources'), true);
     _menuSection('nt-menu-layers', 'nt-sec-layers-analysis', t('toolbar.menu.analysis'), false);
+    // nt-btn-vpn + nt-btn-guess sind Kanten-QUELLEN (zeichnen Tunnel bzw.
+    // geratene Kabel) -> sources; nt-btn-conflicts + nt-btn-shadow sind
+    // Hervorhebungs-/Daempfungs-Overlays -> analysis. Sie schwebten bis hier
+    // lose auf der Bar, weil sie je Feature neu dazukamen und nie eingruppiert
+    // wurden (dieselbe Lose-Chip-Drift wie bei fruheren Toggles).
     [ 'nt-btn-lldp', 'nt-btn-expected', 'nt-btn-bundle', 'nt-btn-fdb', 'nt-btn-ospf',
-      'nt-btn-bgp', 'nt-btn-ip', 'nt-vlan-wrap', 'nt-btn-rings', 'nt-btn-spof', 'nt-btn-resil',
-      'nt-btn-fc', 'nt-btn-pv', 'nt-btn-linkquality'
+      'nt-btn-bgp', 'nt-btn-ip', 'nt-btn-vpn', 'nt-btn-guess',
+      'nt-vlan-wrap', 'nt-btn-rings', 'nt-btn-spof', 'nt-btn-resil',
+      'nt-btn-fc', 'nt-btn-pv', 'nt-btn-linkquality', 'nt-btn-conflicts', 'nt-btn-shadow'
     ].forEach(function(id) { _moveIntoMenu(id, 'nt-menu-layers'); });
     // Soll-Reihenfolge erzwingen (Ueberschrift vor ihrer Gruppe), unabhaengig
     // davon, wann welcher Button entstand.
     _orderMenu('nt-menu-layers', [
         'nt-sec-layers-sources', 'nt-btn-lldp', 'nt-btn-expected', 'nt-btn-bundle',
-        'nt-btn-fdb', 'nt-btn-ospf', 'nt-btn-bgp', 'nt-btn-ip',
+        'nt-btn-fdb', 'nt-btn-ospf', 'nt-btn-bgp', 'nt-btn-ip', 'nt-btn-vpn', 'nt-btn-guess',
         'nt-sec-layers-analysis', 'nt-vlan-wrap', 'nt-btn-rings', 'nt-btn-spof',
         'nt-btn-resil', 'nt-btn-fc', 'nt-btn-pv', 'nt-btn-linkquality',
+        'nt-btn-conflicts', 'nt-btn-shadow',
     ]);
     // GHOSTS NICHT in Layers: der Ghost-Filter wirkt auch auf die TABELLE
     // (render-table liest loadGhostMode und blendet Geister-Zeilen ein/aus), und
@@ -611,6 +840,8 @@ function regroupToolbar() {
     _moveIntoMenu('nt-btn-perf',       'nt-menu-view');
     _moveIntoMenu('nt-btn-portlabels', 'nt-menu-view');
     _moveIntoMenu('nt-btn-parlinks',   'nt-menu-view');
+    _moveIntoMenu('nt-btn-statsbar',   'nt-menu-view');   // Stats-Band ein/aus
+    _moveIntoMenu('nt-btn-unlinked',   'nt-menu-view');   // kantenlose Hosts ein/aus
 
     _moveIntoMenu('nt-layout-wrap',    'nt-menu-layout');
     _moveIntoMenu('nt-btn-groupview',  'nt-menu-layout');
@@ -635,11 +866,53 @@ function regroupToolbar() {
     _moveIntoMenu('nt-export-wrap',    'nt-menu-tools');
     _moveIntoMenu('nt-btn-auto',       'nt-menu-tools');
 
-    // Layout- UND Ebenen-Menu werden in Mgmt/Tabelle/Geo komplett ausgeblendet
-    // (alle Inhalte sind Tech-Karten-spezifisch). Tools/Anzeige bleiben sichtbar,
-    // weil sie auch tab-uebergreifende Items tragen (Dark, Snapshot).
+    // Severity-Filter in ein kompaktes "Severity"-Dropdown legen. Die Pillen-
+    // Leiste (#nt-sev-filter) war ~550px breit und drueckte als groesster
+    // Einzelposten die Menue-Gruppe in eine zweite Zeile. Als Dropdown (wie
+    // Layers/View/…) ist der Trigger ~90px, die Leiste lebt im Popup und behaelt
+    // ihre volle Granularitaet (sechs Stufen + Geister + Offline). Der Trigger
+    // steht bei der Suche, weil es ein FILTER ist, kein Ansicht-Menue. Nur wenn
+    // die Leiste existiert (sie wird nur im Technical-Tab gebaut).
+    const sevStrip = document.getElementById('nt-sev-filter');
+    if (sevStrip) {
+        const sevShell = _mkMenuShell('nt-menu-sev', t('toolbar.menu.sev'));
+        // Aktiv-Punkt einmalig in den Trigger haengen (vor Label + Chevron).
+        const sevBtn = document.getElementById('nt-menu-sev');
+        if (sevBtn && !document.getElementById('nt-sev-active-dot')) {
+            const dot = document.createElement('span');
+            dot.id = 'nt-sev-active-dot';
+            dot.style.cssText = 'width:7px;height:7px;border-radius:50%;'
+                + 'background:#f97316;display:none;margin-right:5px;flex-shrink:0';
+            sevBtn.style.display = 'inline-flex';
+            sevBtn.style.alignItems = 'center';
+            sevBtn.insertBefore(dot, sevBtn.firstChild);
+        }
+        // Trigger an die alte Filter-Stelle setzen: direkt vor das Suchfeld.
+        const search = document.getElementById('nt-search-input');
+        if (search && search.parentNode === bar && sevShell.nextSibling !== search) {
+            bar.insertBefore(sevShell, search);
+        }
+        // Leiste ins Popup ziehen + popup-tauglich stylen (Rahmen/Margin weg,
+        // umbrechen). buildSevFilter baut die Leiste bei jedem Render neu mit
+        // ihrem Inline-Stil, deshalb wird der Stil hier jedes Mal nachgezogen.
+        const sevPop = document.getElementById('nt-menu-sev-pop');
+        if (sevPop) {
+            sevStrip.style.cssText = 'display:flex;align-items:center;gap:5px;'
+                + 'flex-wrap:wrap;max-width:320px';
+            if (sevStrip.parentNode !== sevPop) sevPop.appendChild(sevStrip);
+        }
+        _ensureSevChangeHandler();
+        _syncSevTrigger();
+    }
+
+    // Layout-, Ebenen- UND Severity-Menu werden in Mgmt/Tabelle/Geo komplett
+    // ausgeblendet (alle Inhalte sind Tech-Karten-spezifisch). Tools/Anzeige
+    // bleiben sichtbar, weil sie auch tab-uebergreifende Items tragen (Dark,
+    // Snapshot). Severity-Dropdown gehoert dazu: der Filter wirkt nur auf die
+    // Karte, und die persistente Shell bliebe auf anderen Tabs sonst leer stehen.
     let _graphHideAdded = false;
-    ['#nt-menu-layout-wrap', '#nt-menu-layers-wrap'].forEach(function(sel) {
+    ['#nt-menu-layout-wrap', '#nt-menu-layers-wrap', '#nt-menu-sev-wrap',
+     '#nt-menu-service-wrap'].forEach(function(sel) {
         if (document.querySelector(sel) && _GRAPH_ONLY_SELECTORS.indexOf(sel) < 0) {
             _GRAPH_ONLY_SELECTORS.push(sel);
             _graphHideAdded = true;

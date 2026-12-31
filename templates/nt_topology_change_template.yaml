@@ -35,8 +35,15 @@ zabbix_export:
           description: 'Number of new + vanished edges since the last sender poll.'
           triggers:
             - uuid: e28354047fcc4533bfff035e7acfd185
-              expression: 'last(/NT Topology Change/nt.topo.changes)>0'
+              # Trigger-Host ist der Trapper-Host, nicht wo sich die Topologie
+              # aenderte. Das Welche/Was steht in nt.topo.changes.text; ueber
+              # event_name landet es in der Benachrichtigung. nodata(...)>=0 bindet
+              # den Text-Item in den Ausdruck (Zabbix verlangt das fuer event_name),
+              # ist immer wahr und nie unbekannt -> koppelt die Alarmierung NICHT.
+              expression: 'last(/NT Topology Change/nt.topo.changes)>0 and nodata(/NT Topology Change/nt.topo.changes.text,30m)>=0'
               name: 'Network topology changed: {ITEM.LASTVALUE1} link(s)'
+              event_name: 'Topology change: {ITEM.LASTVALUE2}'
+              opdata: '{ITEM.LASTVALUE2}'
               priority: WARNING
               description: 'The LLDP/CDP topology has changed - see the text item nt.topo.changes.text for details.'
               manual_close: 'YES'
@@ -62,3 +69,18 @@ zabbix_export:
             topology against now. History retention here = how far back the
             slider can travel. Optional - leave the item off to disable the
             topology history layer.
+        - uuid: 1335908a1f704116b05355270b71efcd
+          name: 'NT: Link-state guess candidates (history)'
+          type: TRAP
+          key: nt.topo.linkguess
+          value_type: TEXT
+          history: 14d
+          trends: '0'
+          description: |
+            Compact, NAME-FREE candidate list per measurement run, gzip+base64
+            with an "ntlg1:" version marker: pairs of switch ports whose traffic
+            correlated this run (hostid:ifindex both ends + score, no names).
+            Pushed by tools/topo-change-sender.sh (link-state step, runs hourly);
+            read back by network.topology.linkguessedges, which only confirms a
+            pair seen across many runs before the map offers a dotted guess edge.
+            Optional - leave the item off to disable link-state correlation.

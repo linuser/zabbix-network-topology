@@ -1,0 +1,75 @@
+zabbix_export:
+  version: '7.0'
+  template_groups:
+    - uuid: 7df96b18c230490a9a0a9e2307226338
+      name: Templates/Network devices
+  templates:
+    - uuid: ed329078aece4829b458829b77375d33
+      template: 'NT Hardware Health by SNMP'
+      name: 'NT Hardware Health by SNMP'
+      description: |
+        Tells the "Network Topology for Zabbix" frontend module about the
+        PHYSICAL health of a device - temperature, supply voltage and fans - over
+        the standard ENTITY-SENSOR-MIB (RFC 3433). This is a device's own view of
+        itself: a dead power supply, an over-temperature reading or a stopped fan.
+
+        What the module shows:
+          - a warning triangle in the bottom-left corner of the node (amber for a
+            warning, red for a fault)
+          - a "Hardware health" section in the detail panel, one row per sensor
+            with its reading, coloured by state
+          - a "Hardware faults" KPI counting the nodes in warn/crit
+
+        This is a SEPARATE channel from the Zabbix problem severity - a hardware
+        fault does NOT recolour the node's problem severity. It is an added signal,
+        not a replacement for your triggers.
+
+        How a sensor is judged:
+          - entPhySensorOperStatus (1.3.6.1.2.1.99.1.1.1.5): nonoperational(3) =
+            CRITICAL for ANY sensor type - the device itself says this sensor is
+            broken (cross-vendor, no threshold needed; this is where a dead PSU or
+            a stopped fan lands). unavailable(2) = UNKNOWN (not claimed healthy).
+          - temperature sensors (entPhySensorType = celsius(8)) additionally get a
+            numeric threshold: value >= {$NT.HW.TEMP.CRIT} = critical,
+            >= {$NT.HW.TEMP.WARN} = warning. Celsius is the only reading with a
+            vendor-independent threshold; voltage/fan/power rely on operStatus.
+          - the device state is the WORST of its sensors.
+
+        What it needs from the device:
+          - the ENTITY-SENSOR-MIB sensor table (entPhySensorType / -Value /
+            -OperStatus, plus -Scale and -Precision to scale the raw value into
+            its unit) and entPhysicalDescr (the sensor name).
+
+        Standards-based (ENTITY-SENSOR-MIB RFC 3433, ENTITY-MIB RFC 6933); no
+        external collector needed. Vendor power-supply FRU MIBs (Cisco
+        CISCO-ENTITY-FRU-CONTROL-MIB, HP CPQHLTH) are a planned follow-up and are
+        NOT read here. A device that serves no sensors gets no badge.
+      groups:
+        - name: Templates/Network devices
+      macros:
+        - macro: '{$NT.HW.INTERVAL}'
+          value: 5m
+          description: 'Polling interval of the sensor table. Temperature and fan readings change on the scale of minutes, so a few minutes is a sensible default.'
+        - macro: '{$NT.HW.TEMP.WARN}'
+          value: '60'
+          description: 'Temperature warning threshold in degrees Celsius. A temperature sensor at or above this reads as a warning (amber). Blank disables the warning level.'
+        - macro: '{$NT.HW.TEMP.CRIT}'
+          value: '75'
+          description: 'Temperature critical threshold in degrees Celsius. A temperature sensor at or above this reads as a fault (red). Blank disables the critical level.'
+      items:
+        - uuid: 45630ea28d424e9f806bf0d30ea0f7ed
+          name: 'Hardware: sensor table (SNMP walk)'
+          type: SNMP_AGENT
+          snmp_oid: 'walk[1.3.6.1.2.1.99.1.1.1.1,1.3.6.1.2.1.99.1.1.1.2,1.3.6.1.2.1.99.1.1.1.3,1.3.6.1.2.1.99.1.1.1.4,1.3.6.1.2.1.99.1.1.1.5,1.3.6.1.2.1.47.1.1.1.1.2]'
+          key: nt.hw.walk
+          delay: '{$NT.HW.INTERVAL}'
+          history: 1h
+          trends: '0'
+          value_type: TEXT
+          description: |
+            One SNMP walk of the ENTITY-SENSOR-MIB sensor table - type, scale,
+            precision, value and operational status of every physical sensor -
+            plus entPhysicalDescr for the sensor names. The module's HwSensorParser
+            scales each value into its unit, grades it (operStatus for all sensors,
+            a Celsius threshold for temperature), and takes the worst sensor as the
+            device's hardware state.

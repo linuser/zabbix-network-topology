@@ -96,6 +96,16 @@ function portShape(p, x, y, w, h, row, col) {
 
 function operText(o) { return ({ 1: 'up', 2: 'down', 3: 'testing', 5: 'dormant', 6: 'notPresent' })[o] || 'no data'; }
 
+// Optische Grenzverletzung (vom Backend als Tag wie 'rx:critLow') in Klartext.
+// Nur Englisch (faceplate ist widget-geteilt, kein t()). null = unbekannter Tag.
+const OPT_TRIP = {
+    'rx:warnLow': 'Rx below warning threshold',  'rx:critLow': 'Rx below critical threshold',
+    'rx:warnHigh': 'Rx above warning threshold', 'rx:critHigh': 'Rx above critical threshold',
+    'tx:warnLow': 'Tx below warning threshold',  'tx:critLow': 'Tx below critical threshold',
+    'tx:warnHigh': 'Tx above warning threshold', 'tx:critHigh': 'Tx above critical threshold',
+    'temp:warn': 'SFP temp above warning threshold', 'temp:crit': 'SFP temp above critical threshold'
+};
+
 function fmtSpeed(bps) {
     const b = Number(bps) || 0;
     if (b >= 1e9) return (b / 1e9) + ' Gbit/s';
@@ -125,6 +135,26 @@ function portTitle(p) {
     }
     else if (p.poe === true) {
         lines.push('PoE: delivering power');
+    }
+    // SFP-Optik (DDM): RX/TX-Leistung und Modultemperatur, wenn das Modul sie
+    // liefert (MikroTik mtxrOptical). Nur Schaechte mit Modul tragen p.optical;
+    // ein leerer Schacht ist backend-seitig schon ausgefiltert.
+    if (p.optical) {
+        const o = p.optical;
+        const lvl = [];
+        if (o.rx !== null && o.rx !== undefined) lvl.push('Rx ' + Number(o.rx).toFixed(2) + ' dBm');
+        if (o.tx !== null && o.tx !== undefined) lvl.push('Tx ' + Number(o.tx).toFixed(2) + ' dBm');
+        if (lvl.length) lines.push('Optical: ' + lvl.join(', '));
+        if (o.temp !== null && o.temp !== undefined) lines.push('SFP temp: ' + Math.round(o.temp) + ' C');
+        // Grenzverletzungen (nur wenn der Betreiber Schwellen gesetzt hat; ohne
+        // Schwellen bleibt trips leer und es wird nichts behauptet). crit -> ✖,
+        // warn -> ⚠, je Tag, damit ein gemischter Zustand nicht falsch etikettiert.
+        if (o.trips && o.trips.length) {
+            for (let i = 0; i < o.trips.length; i++) {
+                const txt = OPT_TRIP[o.trips[i]];
+                if (txt) lines.push((/crit/.test(o.trips[i]) ? '✖ ' : '⚠ ') + txt);
+            }
+        }
     }
     if (p.loop_partner) {
         lines.push('Self-loop: STP blocked this end — other end is port ' + p.loop_partner
@@ -220,6 +250,21 @@ export function buildFaceplateSvg(data, dark, baseUrl) {
             g.appendChild(svg('path', {
                 d: 'M' + (bx + 2.6) + ' ' + by + 'l-2.2 3.4h1.6l-1 2.6 2.6-3.6h-1.6z',
                 fill: '#facc15', stroke: '#713f12', 'stroke-width': 0.3
+            }));
+        }
+
+        // SFP-Optik ueber Schwelle: kleiner Punkt oben links am Kaefig (der
+        // PoE-Blitz sitzt oben rechts, die Loop-/STP-Scheibe mittig — kein
+        // Zusammenstoss). Nur ab state>=1 (warn/crit); "ok" und "keine Schwellen
+        // gesetzt" sind beide state 0 und zeichnen nichts — ein Marker heisst
+        // "hier hinsehen". Feste Farben wie der PoE-Blitz (CSS-Variablen
+        // erreichen das SVG nicht): amber warn, rot crit, dunkle Kante fuers
+        // Abheben auf gruenem wie grauem Port.
+        if (p.optical && p.optical.state >= 1) {
+            g.appendChild(svg('circle', {
+                cx: x + 2.6, cy: y + 2.6, r: 2,
+                fill: p.optical.state >= 2 ? '#ef4444' : '#f59e0b',
+                stroke: 'rgba(8,24,30,0.65)', 'stroke-width': 0.5
             }));
         }
 

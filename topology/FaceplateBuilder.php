@@ -113,7 +113,7 @@ final class FaceplateBuilder {
      *
      * @return array{layout: string, copper: int, sfp: int, ports: array, extra: int, poe_budget: ?array}
      */
-    public static function build(array $items, string $layout = 'auto', array $problems = []): array {
+    public static function build(array $items, string $layout = 'auto', array $problems = [], array $optical_thr = []): array {
         $ifs  = self::collect($items, $problems);
         // UniFi-Geraete melden keine SNMP-IF-MIB, sondern die Portliste als
         // eigene port.<feld>[<idx>]-Items aus der Controller-API. Dieselbe
@@ -144,6 +144,9 @@ final class FaceplateBuilder {
         $poe_data  = self::collectPoe($items);
         $poe       = $poe_data['poe'];
         $poe_class = $poe_data['class'];
+        // SFP-Optik je ifIndex (RX/TX-Leistung dBm, Modultemperatur) — leer, wo
+        // das Geraet keine DDM-Werte liefert oder der Schacht leer ist.
+        $optical = self::collectOptical($items, $optical_thr);
         $stp = self::stp($items);
         // Selbst-Loops: [geblockter ifIndex => Partner-ifIndex]. Das geblockte
         // Ende traegt schon stp==2; hier kommt das WEITERLEITENDE Ende dazu.
@@ -191,6 +194,11 @@ final class FaceplateBuilder {
                 // Ports (loop_partner_of). Beides Front-Nummern, nicht ifIndexe.
                 'loop_partner'    => null,
                 'loop_partner_of' => null,
+                // SFP-Optik (DDM): {rx,tx,temp} oder null. Nur Schaechte mit einem
+                // echten Messwert; ein leerer Schacht (MikroTik meldet Nullen) ist
+                // in collectOptical schon ausgefiltert. Nicht-SFP tragen hier null,
+                // weil nur SFP-Interfaces in der Optik-Tabelle stehen.
+                'optical' => $optical[(string) $ifx] ?? null,
                 'nb'      => null,
                 'itemid'  => $if['status_itemid'] ?? '',
             ];
@@ -782,6 +790,108 @@ final class FaceplateBuilder {
                 ? null
                 : ['used' => $used ?? 0, 'nominal' => $nominal ?? 0],
         ];
+    }
+
+    /**
+     * SFP-Optik (DDM) je ifIndex aus den nt.optical.{rx,tx,temp}[<ifIndex>]-Items
+     * (Template nt_optical_snmp, MikroTik mtxrOptical). RX/TX in dBm (schon vom
+     * Template umgerechnet), Temperatur in °C.
+     *
+     * Ein leerer SFP-Schacht steht bei MikroTik mit Nullen in der Tabelle — die
+     * Zeile existiert auch ohne Modul. Ein eingestecktes Modul hat IMMER eine
+     * Temperatur > 0; ein Eintrag kommt deshalb nur zurueck, wenn mindestens eine
+     * Groesse von Null verschieden ist (Temperatur > 0 oder RX/TX ≠ 0). So zeigt
+     * die Faceplate keine „Rx 0 dBm" an einem leeren Schacht — das waere eine
+     * Messung behauptet, wo keine ist (Geister-/Quality-Regel aus CLAUDE.md).
+     *
+     * @return array<string, array{rx: ?float, tx: ?float, temp: ?float}>
+     */
+    private static function collectOptical(array $items, array $thr = []): array {
+        $raw = [];
+        foreach ($items as $it) {
+            if (!preg_match('/^nt\.optical\.(rx|tx|temp)\[(\d+)\]$/', (string) ($it['key_'] ?? ''), $m)) {
+                continue;
+            }
+            $val = $it['lastvalue'] ?? '';
+            if ($val === '' || $val === null) {
+                continue;
+            }
+            $raw[$m[2]][$m[1]] = (float) $val;
+        }
+        $out = [];
+        foreach ($raw as $ifx => $o) {
+            $rx   = $o['rx']   ?? null;
+            $tx   = $o['tx']   ?? null;
+            $temp = $o['temp'] ?? null;
+            $hasReading = ($temp !== null && $temp > 0.0)
+                || ($rx !== null && $rx != 0.0)
+                || ($tx !== null && $tx != 0.0);
+            if (!$hasReading) {
+                continue;
+            }
+            // Zustand gegen die (optionalen) Betreiber-Schwellen. Ohne Schwellen
+            // bleibt state 0 / trips [] — es wird nichts gefaerbt und nichts
+            // behauptet (SFP-Pegel sind optik-typabhaengig, ein geratener Default
+            // faerbt gesunde Module falsch; CLAUDE.md: nie behaupten, was man nicht
+            // weiss). Die Farbe setzt das Frontend erst ab state >= 1.
+            $st = self::opticalState($rx, $tx, $temp, $thr);
+            $out[(string) $ifx] = [
+                'rx'    => $rx,
+                'tx'    => $tx,
+                'temp'  => $temp,
+                'state' => $st['state'],
+                'trips' => $st['trips'],
+            ];
+        }
+        return $out;
+    }
+
+    /**
+     * Optischen Zustand eines SFP gegen die Betreiber-Schwellen einstufen.
+     * Rein (nur Zahlen rein, Struktur raus) und darum in FaceplateBuilderTest
+     * direkt pruefbar.
+     *
+     * $thr: ['rx'   => ['warnLow'=>?, 'critLow'=>?, 'warnHigh'=>?, 'critHigh'=>?],
+     *        'tx'   => [...gleich...],
+     *        'temp' => ['warn'=>?, 'crit'=>?]]   // Temp nur Hochseite
+     * Jede Grenze ist optional; eine fehlende Grenze wird NICHT geprueft. Pegel
+     * tief (<=) und hoch (>=), Temperatur nur hoch. crit schlaegt warn, und der
+     * Port-Zustand ist das Maximum ueber rx/tx/temp.
+     *
+     * @return array{state:int, trips:list<string>}  state 0=ok 1=warn 2=crit;
+     *   trips z. B. ['rx:critLow','temp:warn'] fuer den Tooltip.
+     */
+    public static function opticalState(?float $rx, ?float $tx, ?float $temp, array $thr): array {
+        $state = 0;
+        $trips = [];
+        foreach (['rx' => $rx, 'tx' => $tx] as $k => $v) {
+            if ($v === null) {
+                continue;
+            }
+            $t = $thr[$k] ?? [];
+            if (isset($t['critLow']) && $v <= $t['critLow']) {
+                $state = max($state, 2); $trips[] = $k . ':critLow';
+            }
+            elseif (isset($t['warnLow']) && $v <= $t['warnLow']) {
+                $state = max($state, 1); $trips[] = $k . ':warnLow';
+            }
+            if (isset($t['critHigh']) && $v >= $t['critHigh']) {
+                $state = max($state, 2); $trips[] = $k . ':critHigh';
+            }
+            elseif (isset($t['warnHigh']) && $v >= $t['warnHigh']) {
+                $state = max($state, 1); $trips[] = $k . ':warnHigh';
+            }
+        }
+        if ($temp !== null) {
+            $t = $thr['temp'] ?? [];
+            if (isset($t['crit']) && $temp >= $t['crit']) {
+                $state = max($state, 2); $trips[] = 'temp:crit';
+            }
+            elseif (isset($t['warn']) && $temp >= $t['warn']) {
+                $state = max($state, 1); $trips[] = 'temp:warn';
+            }
+        }
+        return ['state' => $state, 'trips' => $trips];
     }
 
     /**
